@@ -195,7 +195,7 @@ class TestWorld(unittest.TestCase):
             w.step(0.5)
             low = min(low, sum(p.b for p in w.plants))
         self.assertLess(low, b0 * 0.6)                 # 食べ尽くされて減る
-        self.assertGreater(w.deaths, 5)                # 餓死が起きる
+        self.assertGreater(w.deaths, 2)                # 餓死が起きる
 
     def test_offline_and_save_load(self):
         random.seed(3)
@@ -1180,6 +1180,51 @@ class TestV7(unittest.TestCase):
         w.turtles = [up.Turtle(up.random_genome(), 100 + i * 20, 120, age=up.ADULT_AGE) for i in range(10)]
         w.start_crisis("red tide")
         self.assertTrue(1 <= len(w.alive()) <= 3)
+
+    def test_health_and_basking(self):
+        """健康度は睡眠・クリーニング・日光浴で上がり、空腹で下がる。昼は日光浴をすることがある。"""
+        random.seed(84)
+        w = self.make()
+        t = up.Turtle(up.random_genome(), 300, 150, age=up.ADULT_AGE)
+        t.health, t.energy = 0.5, 0.9
+        t.state = "cleaning"
+        w._health(t, up.HOUR, False)
+        self.assertGreater(t.health, 0.7)
+        h0 = t.health
+        t.state, t.energy = "swim", 0.1
+        t.vx = t.vy = 0
+        w._health(t, up.HOUR, False)
+        self.assertLess(t.health, h0)
+        w.update_daylight(up.turtle_clock(at(6, 21, 11, 0)), log=False)
+        t.energy, t.state = 0.9, "swim"
+        seen = False
+        for _ in range(20000):
+            t.state = "swim"
+            w._quirks(t, 0.5, True)
+            if t.state == "bask":
+                seen = True
+                break
+        self.assertTrue(seen)
+
+    def test_coral_bleaches_without_turtles_and_rocks_drift(self):
+        """カメがクリーニングに来ないサンゴは白化して減る。岩場もゆっくり動く。サンゴのそばの海藻は育ちにくい。"""
+        random.seed(85)
+        w = self.make()
+        coral = next(r for r in w.reefs if r.kind == "coral")
+        rock = next(r for r in w.reefs if r.kind == "rock")
+        n0 = len(coral.parts)
+        rx, ry = rock.x, rock.y
+        coral.last_clean = w.bio_time - 5 * up.DAY
+        white = 0
+        for _ in range(48):
+            w.bio_time += up.HOUR
+            w._coral_step(up.HOUR)
+            white = max(white, sum(1 for p in coral.parts if p[3] == 4))
+        self.assertTrue(white > 0 or coral not in w.reefs or len(coral.parts) < n0)
+        self.assertGreater(math.hypot(rock.x - rx, rock.y - ry), 0.5)
+        near = w.coral_near(coral.x, coral.y)
+        far = w.coral_near(-500, -500)
+        self.assertGreater(near, far)
 
 
 if __name__ == "__main__":

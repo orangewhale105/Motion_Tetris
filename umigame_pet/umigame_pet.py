@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.4.1"
+VERSION = "7.5.0"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -102,6 +102,8 @@ PLANT_HEAL = 20 * 60         # これだけ食べられなければ、傷が1つ
 SPROUT_GAP = (2 * 3600, 4 * 3600)  # ひとりでに芽が出る間隔(カメの時間)。食べられなければ育って新しい藻場になる
 PLANT_SPREAD = 1 / 60.0        # 茂った水草がすぐ隣に広がる確率(1/秒)→ 群生する
 JELLY_INTERVAL = 180.0
+CORAL_WARM_DAYS = 1.5         # カメがクリーニングに来ないまま、これだけたつと白化が始まる(カメの日)
+ROCK_DRIFT = 0.35             # 岩場の移動(カメの1時間あたりの点。サンゴの約1/10)
 JELLY_GROW = 0.12             # クラゲがふえる割合(カメの1時間あたり、ロジスティック)
 JELLY_K = 14                  # 海が養えるクラゲの数
 JELLY_DIE = 0.01              # 自然に死ぬ確率(カメの1時間あたり)
@@ -519,6 +521,7 @@ class Turtle:
         self.origin = "native"    # native / 外から来た群れの名前
         self.watching = None
         self.sick = 0.0           # 病気の重さ(0 = 元気)
+        self.health = 0.75        # 健康度(食事・クリーニング・適度な運動・睡眠・日光浴で上がる)
         self.name = None          # 識別個体の名前(長押しでつける)
         self.mom = self.dad = None
         self.stats = {"plants": 0, "jelly": 0, "kids": 0, "mates": 0, "surf": 0, "wipe": 0,
@@ -613,7 +616,7 @@ class Turtle:
                 "sleep": self.state == "sleep", "joy": self.joy, "annoy": self.annoy,
                 "partner": self.partner, "aff": {str(k): round(v, 3) for k, v in self.aff.items()},
                 "pets": self.pets, "lucky": self.lucky, "lucky_life": self.lucky_life, "sick": self.sick,
-                "origin": self.origin, "stored": getattr(self, "stored", None),
+                "origin": self.origin, "stored": getattr(self, "stored", None), "health": round(self.health, 3),
                 "name": self.name, "mom": self.mom, "dad": self.dad, "stats": self.stats}
 
     @classmethod
@@ -632,6 +635,7 @@ class Turtle:
         t.lucky_life = min(d.get("lucky_life", t.lucky_life), 30 * DAY)
         t.origin = d.get("origin", "native")
         t.stored = d.get("stored")
+        t.health = d.get("health", 0.75)
         t.sick = d.get("sick", 0.0)
         t.name = d.get("name")
         t.mom, t.dad = d.get("mom"), d.get("dad")
@@ -686,8 +690,9 @@ def reef_spread(kind, n):
 class Reef:
     """サンゴ礁(coral)と岩場(rock)。カメの寝床、熱帯魚のすみか、クリーニングの場所。"""
 
-    def __init__(self, x, y, kind, seed, parts=None, drift=None, n=None):
+    def __init__(self, x, y, kind, seed, parts=None, drift=None, n=None, last_clean=None):
         self.x, self.y, self.kind, self.seed = x, y, kind, seed
+        self.last_clean = last_clean            # 最後にカメがクリーニングに来た時刻(カメの時間)
         rnd = random.Random(seed)
         if n is None:
             n = rnd.randint(6, 9) if kind == "coral" else rnd.randint(3, 4)
@@ -725,7 +730,8 @@ class Reef:
         return self.x + math.cos(a) * d, self.y + math.sin(a) * d * 0.8
 
     def to_list(self):
-        return [self.x, self.y, self.kind, self.seed, [list(p) for p in self.parts], self.drift]
+        return [self.x, self.y, self.kind, self.seed, [list(p) for p in self.parts], self.drift, None,
+                self.last_clean]
 
 
 class Shark:
@@ -973,8 +979,13 @@ class World:
                 self.schools.remove(s)
 
     def _free_spot(self, x, y, spacing=10):
-        return (self.in_water(x, y + 12) and 12 < x < self.w - 12 and y > 12 and not self._near_reef(x, y)
-                and all((q.x - x) ** 2 + (q.y - y) ** 2 > spacing * spacing for q in self.plants))
+        if not (self.in_water(x, y + 12) and 12 < x < self.w - 12 and y > 12):
+            return False
+        for r in self.reefs:                                 # 岩の上は×。サンゴの中にも、たまに生える
+            if math.hypot(r.x - x, r.y - y) < r.radius:
+                if r.kind == "rock" or random.random() > 0.12:
+                    return False
+        return all((q.x - x) ** 2 + (q.y - y) ** 2 > spacing * spacing for q in self.plants)
 
     def new_meadow(self, x, y):
         self.next_meadow += 1
@@ -1007,6 +1018,13 @@ class World:
     def seed_plants(self, n=PLANT_START):
         """水草は藻場にかたまって(群生して)生える。"""
         groups = self.seed_meadows()
+        for _ in range(3):                                  # 岩場が大きくて場所が見つからないときは、もう一度
+            if groups:
+                break
+            groups = self.seed_meadows()
+        if not groups:
+            x, y = self.water_point(30)
+            groups = [(self.new_meadow(x, y), x, y, 30.0)]
         for i in range(n):
             mid, cx, cy, rr = groups[i % len(groups)]
             for _ in range(15):
@@ -1125,7 +1143,10 @@ class World:
         real_dt = dt / TIME_SCALE if real_dt is None else real_dt
         new, dead = [], []
         for p in self.plants:
-            p.b += (PLANT_GROWTH * p.b + PLANT_BASE) * (1 - p.b) * dt
+            if not hasattr(p, "env") or random.random() < real_dt / 6.0:   # まわりの様子(ときどき計算し直す)
+                kin = sum(1 for q in self.plants if q is not p and (q.x - p.x) ** 2 + (q.y - p.y) ** 2 < 24 * 24)
+                p.env = (1 + 0.15 * min(3, kin)) / (1 + 1.5 * self.coral_near(p.x, p.y))   # 海藻同士は育ちやすく、サンゴのそばは育ちにくい
+            p.b += (PLANT_GROWTH * p.b + PLANT_BASE) * (1 - p.b) * dt * p.env
             p.b = min(1.0, max(PLANT_MIN, p.b))
             p.age += dt
             if p.scars >= PLANT_SCARS or p.age > p.life:       # 食べられ過ぎ・寿命で枯れる
@@ -1794,9 +1815,20 @@ class World:
             return
         self.coral_t = 0.0
         corals = [r for r in self.reefs if r.kind == "coral"]
-        if len(corals) < 7 and random.random() < (0.05 if corals else 0.3):    # 新しいサンゴ礁
+        self._rock_drift()
+        if len(corals) < 9 and random.random() < (0.06 if corals else 0.3):    # 新しいサンゴ礁(サンゴの近くにできやすい)
             for _ in range(30):
-                x, y = self.water_point(40)
+                if corals and random.random() < 0.75:
+                    o = random.choice(corals)
+                    a = random.uniform(0, math.tau)
+                    d = o.radius + random.uniform(45, 110)
+                    x, y = o.x + math.cos(a) * d, o.y + math.sin(a) * d * 0.75
+                    if not self.in_water(x, y + 30) or not (30 < x < self.w - 30 and y > 20):
+                        continue
+                else:
+                    x, y = self.water_point(40)
+                if self.plants_near(x, y, 45) >= 3:            # 海藻の茂みには根づきにくい
+                    continue
                 if all(math.hypot(o.x - x, o.y - y) > o.radius + 40 for o in self.reefs):
                     self.reefs.append(Reef(x, y, "coral", random.randrange(10 ** 6), n=3))
                     self.event("coral", "A new coral colony has settled on the sea floor")
@@ -1813,7 +1845,28 @@ class World:
                 continue
             r.drift += random.gauss(0, 0.4)
             changed = False
-            if len(r.parts) < 13 and random.random() < 0.3:          # 育つ
+            if r.last_clean is None:
+                r.last_clean = self.bio_time
+            # サンゴ同士が近いと育ちやすく、海藻が近いと育ちにくい
+            mates = sum(1 for o in corals if o is not r and math.hypot(o.x - r.x, o.y - r.y) < o.radius + r.radius + 90)
+            weeds = self.plants_near(r.x, r.y, r.radius + 15)
+            grow = 0.3 * (1 + 0.35 * min(3, mates)) / (1 + 0.3 * weeds)
+            warm = (self.bio_time - r.last_clean) / DAY                # カメが来ないと水があたたまって白化する
+            if warm > CORAL_WARM_DAYS and random.random() < min(0.5, 0.12 * (warm - CORAL_WARM_DAYS + 1)):
+                ok = [i for i, pp in enumerate(r.parts) if pp[3] != 4]
+                if ok:
+                    i = random.choice(ok)
+                    pp = r.parts[i]
+                    r.parts[i] = (pp[0], pp[1], pp[2], 4)
+                    changed = True
+                    if self.time - getattr(self, "bleach_log", -1e9) > 3600:
+                        self.bleach_log = self.time
+                        self.event("coral", "No turtles came for cleaning... a coral reef is bleaching in the warm water")
+            white = [pp for pp in r.parts if pp[3] == 4]
+            if white and random.random() < 0.08 * len(white):         # 白化した部分は崩れる
+                r.parts.remove(random.choice(white))
+                changed = True
+            if len(r.parts) < 13 and random.random() < grow * (0.3 if warm > CORAL_WARM_DAYS else 1.0):   # 育つ
                 a = r.drift + random.gauss(0, 0.8)
                 d = r.radius - 10 + random.uniform(-4, 6)
                 nx, ny = r.x + math.cos(a) * d, r.y + math.sin(a) * d * 0.75
@@ -1834,6 +1887,34 @@ class World:
             if changed:
                 r.recenter()
                 self.reef_changed = True
+
+    def plants_near(self, x, y, d):
+        return sum(1 for p in self.plants if (p.x - x) ** 2 + (p.y - y) ** 2 < d * d)
+
+    def coral_near(self, x, y, pad=20):
+        """そこがサンゴ礁にどれだけ近いか(0〜)。海藻が育ちにくくなる。"""
+        k = 0.0
+        for r in self.reefs:
+            if r.kind == "coral":
+                d = math.hypot(r.x - x, r.y - y)
+                if d < r.radius + pad:
+                    k += 1.0 - 0.5 * d / (r.radius + pad)
+        return k
+
+    def _rock_drift(self):
+        """岩場も潮の流れで、サンゴの 1/10 くらいの速さでゆっくり移動する。"""
+        for r in self.reefs:
+            if r.kind != "rock":
+                continue
+            r.drift += random.gauss(0, 0.15)
+            step = ROCK_DRIFT
+            nx, ny = r.x + math.cos(r.drift) * step, r.y + math.sin(r.drift) * step * 0.6
+            if (r.radius < nx < self.w - r.radius and ny > 15 and self.in_water(nx, ny + r.radius * 0.6 + 10)
+                    and all(math.hypot(o.x - nx, o.y - ny) > o.radius + r.radius * 0.7 for o in self.reefs if o is not r)):
+                r.x, r.y = nx, ny
+                self.reef_changed = True
+            else:
+                r.drift += math.pi * random.uniform(0.6, 1.4)          # ぶつかったら向きを変える
 
     def _trends(self):
         """群れと海藻の増減を、1日前と比べて知らせる(変化が感じられるように)。"""
@@ -2199,6 +2280,7 @@ class World:
             spd = min(1.5, math.hypot(t.vx, t.vy) / max(1.0, t.max_speed))
             t.energy -= t.metab * bdt * (0.5 + 0.9 * spd)
         t.fatigue += (-bdt / t.sleep_len) if sleeping else (bdt / t.awake_len)
+        self._health(t, bdt, sleeping)
         if self._illness(t, bdt):
             return
         if t.energy <= 0:
@@ -2225,9 +2307,15 @@ class World:
 
         st = t.state
         if st in ("flipped", "dance", "lay", "breathe", "petted", "cleaning", "wipeout", "mating", "idle",
-                  "nap", "drift"):
+                  "nap", "drift", "bask"):
             if st == "lay" and t.state_t > 0:
                 self._laying_scene(t, dt)
+            elif st == "bask" and t.state_t > 0:
+                t.air = max(t.air, 30.0)                          # 海面にいるので息はできる
+                if t.energy < 0.35:
+                    t.state_t = 0
+                elif random.random() < dt / 6:
+                    t.say("sun", 1.5, force=False)
             elif st in ("nap", "drift") and t.state_t > 0:
                 if t.energy < 0.35 or (t.air <= 0 and water):     # おなかがすいた・息継ぎ
                     t.state_t = 0
@@ -2265,6 +2353,15 @@ class World:
                 elif st == "cleaning":
                     t.state = "swim"
                     t.clean_cd = random.uniform(2, 5) * HOUR
+                    t.health = min(1.0, t.health + 0.05)
+                    home = getattr(t, "clean_home", None)       # カメが来たサンゴは元気になる(白化が戻る)
+                    if home is not None:
+                        home.last_clean = self.bio_time
+                        if any(pp[3] == 4 for pp in home.parts) and random.random() < 0.6:
+                            i = next(i for i, pp in enumerate(home.parts) if pp[3] == 4)
+                            pp = home.parts[i]
+                            home.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
+                            self.reef_changed = True
                     t.say("flower", 1.5)
                     t.stats["clean"] += 1
                     if t.sick > 0:                           # クリーニングで病気が治る
@@ -2372,6 +2469,13 @@ class World:
                 if t.name or (g["nap"] > 0.8 and self.log_ok("nap", 900)):
                     self.event("watch", "%s is taking a nap again..." % self.tag(t))
                 return
+            if (day and 8 <= self.hour < 16 and self.phase == "Daytime" and t.adult
+                    and random.random() < dt * 0.0025 * (0.5 + t.g["activity"] * 0.5 + (0.6 if t.health < 0.5 else 0))):
+                t.state, t.state_t = "bask", random.uniform(30, 60)        # 海面に浮かんで日光浴
+                t.say("sun", 2.0)
+                if t.name or self.log_ok("bask", 900):
+                    self.event("watch", "%s floated up to the surface to bask in the sun" % self.tag(t))
+                return
             if random.random() < dt * 0.02 * g["drift"] ** 3:              # ただよい好き: 泳がずに流される
                 t.state, t.state_t = "drift", random.uniform(25, 50) * (0.5 + 2.0 * g["drift"])
                 if t.name or (g["drift"] > 0.8 and self.log_ok("drift", 900)):
@@ -2455,6 +2559,30 @@ class World:
         f.say("heart", MATING_TIME)
         self.sfx.append("heart")
 
+    def _health(self, t, bdt, sleeping):
+        """健康度: 食事・クリーニング・適度な運動・睡眠・日光浴で上がり、空腹・病気・高齢・運動不足で下がる。"""
+        h = bdt / HOUR
+        d = -0.03                                            # 何もしないと少しずつ下がる
+        if sleeping or t.state == "nap":
+            d += 0.035                                       # よく眠る
+        elif t.state == "bask":
+            d += 0.12                                        # 日光浴で体が温まる
+        elif t.state == "cleaning":
+            d += 0.3                                         # 熱帯魚のクリーニング
+        else:
+            spd = math.hypot(t.vx, t.vy) / max(1.0, t.max_speed)
+            if 0.25 < spd < 1.1:
+                d += 0.03                                    # 適度な運動
+            elif spd > 1.3:
+                d -= 0.02                                    # 走りすぎは疲れる
+        if t.energy < 0.3:
+            d -= 0.04
+        if t.sick > 0:
+            d -= 0.04
+        if t.age > 0.8 * t.lifespan and not t.lucky:
+            d -= 0.02
+        t.health = min(1.0, max(0.0, t.health + d * h))
+
     def _illness(self, t, bdt):
         """病気: 混み合い・空腹・年をとると、かかりやすい。治ることも、亡くなることも。
         True を返したら亡くなった。"""
@@ -2462,6 +2590,7 @@ class World:
         if t.sick <= 0:
             crowd = t.nb[4] if t.nb else 0
             risk = SICK_RATE * (1 + crowd / 4) * (2.0 if t.energy < 0.3 else 1.0) * (0.5 + t.age / max(1.0, t.lifespan))
+            risk *= 1.8 - 1.4 * getattr(t, "health", 0.75)       # 健康なカメは病気になりにくい
             if t.lucky:
                 risk *= 0.3
             if random.random() < risk * h:
@@ -2472,13 +2601,13 @@ class World:
                     self.event("sick", "%s got sick..." % self.tag(t))
             return False
         t.energy -= t.metab * bdt * 0.3                     # 病気だと体力をつかう
-        if random.random() < dt_chance(0.25, h):            # 治る
+        if random.random() < dt_chance(0.15 + 0.25 * getattr(t, "health", 0.75), h):   # 治る(健康なほど早く)
             t.sick = 0.0
             t.say("note", 1.5)
             if t.name:
                 self.event("sick", "%s got well again" % self.tag(t))
             return False
-        if random.random() < dt_chance(0.05 * t.sick * (2 if t.energy < 0.3 else 1), h):
+        if random.random() < dt_chance(0.05 * t.sick * (2 if t.energy < 0.3 else 1) * (1.6 - getattr(t, "health", 0.75)), h):
             self._kill(t, "illness")
             return True
         if random.random() < h * 0.5:
@@ -2657,9 +2786,9 @@ class World:
                 return
             f.b -= bite
             f.bitten = self.time
-            if random.random() < 0.5:
-                self.fx.append(("leaf", f.x, f.y))
+            self.fx.append(("leaf", f.x, f.y))
             t.energy += bite * (1.5 if t.herbivore else 0.9)
+            t.health = min(1.0, t.health + 0.004)            # ご飯で元気に
             self.eaten_plants += bite
             t.stats["plants"] += bite
             if f.b - NIBBLE_FLOOR < 0.01 or t.energy > 0.95:
@@ -2667,6 +2796,7 @@ class World:
         else:
             f.gone = True
             t.energy += JELLY_ENERGY
+            t.health = min(1.0, t.health + 0.02)
             t.stats["jelly"] += 1
             self.fx.append(("pop", f.x, f.y))
         t.energy = min(1.0, t.energy)
@@ -2739,7 +2869,7 @@ class World:
             t.y += 10 * dt
             t.dir = int(t.anim / 0.12) % 4
             mul = 0.0
-        elif st == "drift":                                 # ひれを動かさず、流れにまかせる
+        elif st in ("drift", "bask"):                       # ひれを動かさず、流れにまかせる
             dx = math.cos(t.anim * 0.15 + t.id) + 0.4
             dy = 0.5 * math.sin(t.anim * 0.4 + t.id)
             mul = 0.1
@@ -2831,6 +2961,8 @@ class World:
                 t.state, t.goal = "swim", None
             elif math.hypot(dx, dy) < s.home.radius * 0.8:
                 t.state, t.state_t = "cleaning", random.uniform(10, 18)
+                t.clean_home = s.home
+                s.home.last_clean = self.bio_time
                 s.cleaning = t
                 t.goal = None
                 t.say("flower", 1.5)
@@ -3175,7 +3307,7 @@ class World:
                                                  t.lineage, t.generation),
                     "%s at %s" % (why[0].upper() + why[1:], fmt_dur(t.age))]
         e = t.energy
-        health = "Good" if e > 0.7 else "OK" if e > 0.4 else "Hungry" if e > 0.2 else "Starving"
+        health = "Full" if e > 0.7 else "OK" if e > 0.4 else "Hungry" if e > 0.2 else "Starving"
         mood = ("sad" if t.emote == "cry" else "annoyed" if t.annoy > 0.5
                 else "happy" if t.joy > 0.6 else "calm")
         bed = {"rock": "sleeping by the rocks", "coral": "sleeping in the coral"}.get(t.bed_kind, "sleeping")
@@ -3185,7 +3317,7 @@ class World:
                "flee_shark": "fleeing from the shark!", "breathe": "poking its head out for air",
                "petted": "enjoying being petted", "to_bed": "heading to bed",
                "depart": "leaving for a faraway sea", "nap": "taking a nap", "drift": "drifting with the current",
-               "buddy": "swimming with a friend",
+               "buddy": "swimming with a friend", "bask": "basking in the sun at the surface",
                "to_clean": "going to the cleaning station", "cleaning": "being cleaned by fish",
                "surf": "surfing!", "catch": "paddling out to catch the big wave", "wipeout": "wiped out!", "play": "playing with the visitor"}
         if not self.in_water(t.x, t.y) and t.state == "swim":
@@ -3198,7 +3330,9 @@ class World:
                                                   t.lineage, t.generation),
                  "Age %s%s%s" % (fmt_dur(t.age), (" / " + fmt_dur(t.lifespan)) if not t.lucky else "",
                                  "  (young)" if not t.adult else ""),
-                 "Health %d%% (%s%s)   Mood: %s" % (round(e * 100), health, ", sick" if t.sick > 0 else "", mood),
+                 "Health %d%% (%s%s)   Belly: %s   Mood: %s" % (
+                     round(t.health * 100), "Very fit" if t.health > 0.8 else "Good" if t.health > 0.6 else
+                     "So-so" if t.health > 0.35 else "Weak", ", sick" if t.sick > 0 else "", health, mood),
                  "%s   Size x%d%s" % ("Herbivore" if t.herbivore else "Omnivore", t.scale,
                                       "  (shark target)" if t.scale >= SHARK_PREY_SCALE else ""),
                  "Look: %s, %s%s" % (color_name(t.g), style, "  (rare!)" if is_dark(t.g) or style == "heart" else ""),
@@ -3678,6 +3812,7 @@ EMOTES = {
     "blush": ({"X": "#ff9cc0"}, ("XX...XX", "XXX.XXX", ".X...X.")),
     "flower": ({"X": "#ffb3d1", "o": "#ffe066"}, (".X.X.", "XXoXX", ".XoX.", "XXoXX", ".X.X.")),
     "dots": ({"X": "#ffffff"}, ("X.X.X",)),
+    "sun": ({"X": "#ffb020", "o": "#ffe46a"}, ("X..X..X", ".X.X.X.", "..ooo..", "XXoooXX", "..ooo..", ".X.X.X.", "X..X..X")),
     "bubbles": ({"X": "#e6fbff", "o": "#9fe2ff"}, ("...XX", "..X.oX", "...XX.", ".X....", "XoX...", ".X....")),
     "egg": ({"X": "#fffdf0"}, (".XX.", "XXXX", "XXXX", "XXXX", ".XX.")),
     "ghost": ({"X": "#f4f4ff"}, (".XXX.", "XXXXX", "X.X.X", "XXXXX", "XXXXX", "X.X.X")),
@@ -5185,7 +5320,7 @@ class App:
             return (t.dir, int(t.anim / 0.12) % 2, "belly", t.scale)
         if t.state == "wipeout":                       # くるくる回って、ときどきおなかが見える
             return (t.dir, int(t.anim / 0.12) % 2, "belly" if int(t.anim / 0.24) % 2 else "normal", t.scale)
-        if t.state == "breathe":
+        if t.state in ("breathe", "bask"):                 # 日光浴は海面から顔と甲羅を出して
             return (t.dir, 0, "breathe", t.scale)
         if t.eat_cd > 0 and t.state in ("food", "swim"):      # もぐもぐ(食べ終わってもしばらく噛む)
             return (t.dir, int(t.anim / 0.14) % 2, "eat", t.scale)
@@ -5296,6 +5431,10 @@ class App:
                 else:
                     c.coords(ent[6][0], nx + 1, ny + 1)
                     c.coords(ent[6][1], nx, ny)
+                    label = "\u2605 " + t.name
+                    if c.itemcget(ent[6][1], "text") != label:        # 名前を変えたら表示も変える
+                        c.itemconfigure(ent[6][0], text=label)
+                        c.itemconfigure(ent[6][1], text=label)
         for tid in list(self.items):
             if tid not in seen:
                 ent = self.items.pop(tid)
