@@ -105,7 +105,7 @@ class TestWorld(unittest.TestCase):
         w.seed()
         for t in w.turtles:
             t.mate_cd = 0
-        for i in range(int(0.75 * 3600 / 0.5)):      # 実時間45分 = カメの18時間(夕方→翌朝)
+        for i in range(int(1.2 * 3600 / 0.5)):       # 実時間72分 = カメの約43時間(朝→2日目の夜)
             if i % 50 == 0:
                 w.cursor = (random.uniform(0, w.w), random.uniform(0, w.h))
                 w.cursor_speed = random.choice([0, 100, 1500])
@@ -114,6 +114,10 @@ class TestWorld(unittest.TestCase):
                     w.poke(t)
                 elif i % 200 == 0:
                     w.drop_jelly(*w.cursor)
+                o = w.creature_at(*w.cursor)
+                if o is not None:
+                    w.poke_creature(o)
+                w.stir(*w.cursor, 0.5)
                 w.hover_info(*w.cursor)
                 for t in w.turtles:
                     w.turtle_info(t)
@@ -1221,10 +1225,93 @@ class TestV7(unittest.TestCase):
             w._coral_step(up.HOUR)
             white = max(white, sum(1 for p in coral.parts if p[3] == 4))
         self.assertTrue(white > 0 or coral not in w.reefs or len(coral.parts) < n0)
-        self.assertGreater(math.hypot(rock.x - rx, rock.y - ry), 0.5)
+        self.assertGreater(math.hypot(rock.x - rx, rock.y - ry), 0.05)   # とてもゆっくり(海藻の約1/30)
         near = w.coral_near(coral.x, coral.y)
         far = w.coral_near(-500, -500)
         self.assertGreater(near, far)
+
+    def test_click_reactions_of_creatures(self):
+        """カメ以外の生き物も、クリックすると何かリアクションする。"""
+        random.seed(86)
+        w = self.make()
+        for kind in ("hermit", "octopus", "dolphin", "manta", "comb", "squid", "moray", "ghost", "coconut"):
+            w._spawn_visitor(kind)
+        for v in list(w.visitors):
+            w.fx.clear()
+            o = w.creature_at(v.x, v.y)
+            self.assertIsNotNone(o)
+            self.assertTrue(w.poke_creature(o))
+            self.assertTrue(any(f[0].startswith("emo:") for f in w.fx))
+        crab = next(v for v in w.visitors if v.kind == "hermit")
+        self.assertGreater(crab.flip_t, 0)                           # ひっくり返ってジタバタ
+        x0 = crab.x
+        w._move_visitor(crab, 0.5)
+        self.assertEqual(crab.x, x0)
+        f = w.fish[0]
+        self.assertEqual(w.poke_creature(f), "fish")
+        j = up.Jelly(200, 150, 3)
+        w.jellies = [j]
+        self.assertEqual(w.poke_creature(w.creature_at(200, 150)), "jelly")
+
+    def test_new_names_each_time(self):
+        random.seed(87)
+        w = self.make()
+        names = [w.new_name() for _ in range(120)]
+        self.assertEqual(len(set(names)), len(names))              # 毎回ちがう名前
+
+    def test_stirring_cools_coral(self):
+        """サンゴのまわりでカーソルをぐるぐる回すと、水温が下がって白化が戻る。"""
+        random.seed(88)
+        w = self.make()
+        rf = next(r for r in w.reefs if r.kind == "coral")
+        rf.parts[0] = (rf.parts[0][0], rf.parts[0][1], rf.parts[0][2], 4)
+        rf.last_clean = w.bio_time - 3 * up.DAY
+        done = False
+        for i in range(200):
+            a = i * 0.4
+            done = w.stir(rf.x + math.cos(a) * rf.radius * 0.6, rf.y + math.sin(a) * rf.radius * 0.4, 0.05) or done
+        self.assertTrue(done)
+        self.assertEqual(rf.last_clean, w.bio_time)
+        self.assertNotEqual(rf.parts[0][3], 4)
+
+    def test_emotions_genes_and_waves(self):
+        """ポーカーフェイスは気持ちの記号をあまり出さない。もぐる遺伝子のカメは波の下にもぐる。"""
+        random.seed(89)
+        def count(express):
+            t = up.Turtle(dict(up.random_genome(), express=express), 0, 0)
+            n = 0
+            for _ in range(400):
+                t.emote, t.emo_cd = None, 0.0
+                t.say("note")
+                n += t.emote == "note"
+            return n
+        self.assertGreater(count(1.0), count(0.0) * 3)
+        w = self.make()
+        g = dict(up.random_genome(), duck=0.9, surf=0.1)
+        t = up.Turtle(g, 300, 200, age=up.ADULT_AGE)
+        w.turtles = [t]
+        wv = w.waves[0]
+        wv.big = False
+        w._wave_hits(wv, t)
+        self.assertEqual(t.state, "duck")
+        self.assertIn("Expressive", up.traits(dict(up.random_genome(), express=0.95)))
+
+    def test_interventions_fade_back(self):
+        """クラゲや海藻を足しても、1日(実時間)ほうっておくと、ふだんの状態にもどる。"""
+        random.seed(90)
+        w = self.make()
+        w.seed()
+        for i in range(40):
+            w.jellies.append(up.Jelly(100 + i * 5, 120, 3))
+        for i in range(20):
+            w.plants.append(up.Plant(80 + i * 9, 200, 0.5, w.new_meadow(80 + i * 9, 200)))
+        start = w.clock()
+        w.clock = lambda: start
+        w._off_ts = start
+        for _ in range(int(36 * up.DAY / up.OFFLINE_STEP)):      # 実時間1日 = カメの36日
+            w._offline_step(up.OFFLINE_STEP)
+        self.assertLessEqual(len(w.jellies), up.JELLY_K + 3)
+        self.assertLessEqual(len(w.plants), up.PLANT_MAX + 2)
 
 
 if __name__ == "__main__":

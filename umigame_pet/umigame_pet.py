@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.5.0"
+VERSION = "7.6.0"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -103,7 +103,8 @@ SPROUT_GAP = (2 * 3600, 4 * 3600)  # ひとりでに芽が出る間隔(カメの
 PLANT_SPREAD = 1 / 60.0        # 茂った水草がすぐ隣に広がる確率(1/秒)→ 群生する
 JELLY_INTERVAL = 180.0
 CORAL_WARM_DAYS = 1.5         # カメがクリーニングに来ないまま、これだけたつと白化が始まる(カメの日)
-ROCK_DRIFT = 0.35             # 岩場の移動(カメの1時間あたりの点。サンゴの約1/10)
+ROCK_DRIFT = 0.15            # 岩場の移動(カメの1時間あたりの点。ぶつかって向きを変えるので、実際は海藻の約1/30〜1/50)
+CORAL_SHIFT = 0.007            # サンゴが育ったり崩れたりしたとき中心が動く割合(海藻の約1/10の速さ)
 JELLY_GROW = 0.12             # クラゲがふえる割合(カメの1時間あたり、ロジスティック)
 JELLY_K = 14                  # 海が養えるクラゲの数
 JELLY_DIE = 0.01              # 自然に死ぬ確率(カメの1時間あたり)
@@ -183,10 +184,12 @@ SAVE_NAME = "colony.json"
 FLOAT_GENES = ("hue", "hue2", "speed", "life", "size", "diet",
                "activity", "appetite", "cursor", "flock", "care", "whim",
                "temper", "fertility", "style", "dark",
-               "surf", "watch", "depth", "flirt", "clumsy", "nap", "drift")
+               "surf", "watch", "depth", "flirt", "clumsy", "nap", "drift", "express", "cheer", "duck")
 # 性格の遺伝子(イベントの起こりやすさ): surf=波乗り好き watch=ほかの生き物の観察好き
 # depth=浅瀬好き(1)〜沖合好き(0) flirt=メスを追いかけ回す(オス) clumsy=おっちょこちょい
 # nap=昼寝好き drift=泳がずにただようのが好き
+# express=感情表現の豊かさ(低いとポーカーフェイス) cheer=気分の傾向(高いと陽気、低いとしょんぼりしがち)
+# duck=波が来るともぐってやりすごす(ドルフィンスルー)。波乗り好きでもなく、もぐりもしない個体は、なすがまま
 HOBBIES = ("surf", "watch", "nap", "drift")   # 「趣味」の遺伝子。多くのカメは、どれか1つがとても強い
 PATTERN_BITS = 28
 
@@ -310,6 +313,16 @@ def traits(g):
         out.append("Clumsy")
     if g.get("nap", 0) > 0.7:
         out.append("Napper")
+    if g.get("express", 0.5) > 0.8:
+        out.append("Expressive")
+    elif g.get("express", 0.5) < 0.2:
+        out.append("Poker face")
+    if g.get("cheer", 0.5) > 0.8:
+        out.append("Sunny")
+    elif g.get("cheer", 0.5) < 0.2:
+        out.append("Gloomy")
+    if g.get("duck", 0.5) > 0.7 and g.get("surf", 0) <= 0.7:
+        out.append("Wave ducker")
     if g.get("drift", 0) > 0.7:
         out.append("Drifter")
     return out
@@ -337,6 +350,11 @@ TRAIT_JOKES = {   # クリックしたときの、ちょっとユーモラスな
     "Clumsy": "Trips over its own flippers",
     "Napper": "Its main hobby is napping. Its second hobby is also napping",
     "Drifter": "Why swim when the sea can carry you?",
+    "Expressive": "You can read its every thought on its face",
+    "Poker face": "Nobody knows what it is thinking. Maybe nothing",
+    "Sunny": "Finds something to hum about every day",
+    "Gloomy": "Sighs a lot, but in a cute way",
+    "Wave ducker": "Dives under every wave like a dolphin",
 }
 
 
@@ -456,6 +474,20 @@ def daylight(ts):
 
 
 # ---------------------------------------------------------------- 生き物と餌
+MOOD_EMOTES = {"note", "star", "flower", "blush", "sparkle", "question", "dots", "sweat", "anger", "surprise",
+               "club", "diamond", "up", "down", "puff", "lunlun", "bubbles", "cry"}
+
+
+TURTLE_NAMES = ("Kame", "Umi", "Sango", "Nami", "Hoshi", "Sora", "Mochi", "Kai", "Luna", "Coral", "Pearl", "Marin",
+                "Taro", "Hana", "Momo", "Yuzu", "Kuro", "Shiro", "Aoi", "Riku", "Mizu", "Natsu", "Haru", "Kohaku",
+                "Sakura", "Tsuki", "Kumo", "Ume", "Kiwi", "Pico", "Nori", "Ponta", "Miko", "Leo", "Mia", "Nemo",
+                "Shell", "Bubbles", "Sunny", "Breeze", "Tide", "Wave", "Sandy", "Lagoon", "Reef", "Ripple",
+                "Pebble", "Dune", "Kelp", "Moana", "Nalu", "Koa", "Lani", "Mahina", "Hoku", "Pua", "Iris", "Opal",
+                "Jade", "Amber", "Coco", "Mango", "Papaya", "Biscuit", "Dumpling", "Tofu", "Mame", "Azuki",
+                "Kinako", "Daifuku", "Ponzu", "Sushi", "Mikan", "Ringo", "Suika", "Kabu", "Neko", "Tama")
+NAME_PARTS = ("ka", "mi", "no", "ru", "sa", "to", "ha", "ne", "po", "ri", "ma", "ku", "yo", "na", "ta", "ko", "lu", "pi")
+
+
 class Turtle:
     _ids = 0
 
@@ -598,6 +630,13 @@ class Turtle:
         return self.x + dx * self.radius * 0.95, self.y + dy * self.radius * 0.95
 
     def say(self, emote, sec=1.6, force=True):
+        """表情の記号。気持ちを表す記号は、遺伝子(express)でポーカーフェイスなほど出にくく、
+        出たあとはしばらく出ない(忙しくならないように)。"""
+        if emote in MOOD_EMOTES:
+            ex = self.g.get("express", 0.5)
+            if getattr(self, "emo_cd", 0.0) > 0 or random.random() > 0.15 + 0.85 * ex:
+                return
+            self.emo_cd = random.uniform(10, 30) * (1.6 - ex)
         if force or self.emote is None:
             self.emote, self.emote_t = emote, sec
 
@@ -712,12 +751,13 @@ class Reef:
         self.radius = r + 8
         self.recenter()
 
-    def recenter(self):
-        """サンゴの部品の重心を中心にする(サンゴが育ったり減ったりすると、少しずつ移動する)。"""
+    def recenter(self, k=1.0):
+        """サンゴの部品の重心を中心にする(サンゴが育ったり減ったりすると、少しずつ移動する)。
+        k < 1 なら、中心はその割合だけ動く(サンゴはゆっくり。海藻の約1/10)。"""
         if not self.parts:
             return
-        mx = sum(p[0] for p in self.parts) / len(self.parts)
-        my = sum(p[1] for p in self.parts) / len(self.parts)
+        mx = sum(p[0] for p in self.parts) / len(self.parts) * k
+        my = sum(p[1] for p in self.parts) / len(self.parts) * k
         self.x += mx
         self.y += my
         self.parts = [(p[0] - mx, p[1] - my, p[2], p[3]) for p in self.parts]
@@ -1197,6 +1237,11 @@ class World:
         bdt = dt * TIME_SCALE if bdt is None else bdt
         h = bdt / HOUR
         n = len(self.jellies)
+        if n < 2 and random.random() < h / 24.0:            # いなくなっても、1日ほどで沖から流れてくる
+            left = random.random() < 0.5
+            x, y = self.water_point(30)
+            self.jellies.append(Jelly(-6 if left else self.w + 6, y, 4 if left else -4))
+            n += 1
         born = JELLY_GROW * n * max(0.0, 1 - n / JELLY_K) * h
         k = int(born) + (random.random() < born - int(born))
         for j in random.sample(self.jellies, min(k, n)):
@@ -1307,6 +1352,17 @@ class World:
             if not wv.big and self.time - self.surf_log_t > 180:
                 self.surf_log_t = self.time
                 self.event("surf", "%s is surfing!" % self.tag(t))
+        elif t.state in ("swim", "food", "drift", "watch", "idle") and self.in_water(t.x, t.y):
+            if g.get("duck", 0.5) > 0.6:                           # もぐってやりすごす(ドルフィンスルー)
+                t.state, t.state_t = "duck", 1.4
+                self.fx.append(("ripple", t.x, t.y))
+                if random.random() < 0.3:
+                    t.say("down", 1.0)
+            elif g.get("surf", 0) < 0.5 and random.random() < 0.6:   # なすがまま、波に押される
+                t.y = min(t.y + (10 if wv.big else 5), self.shore(t.x) - 10)
+                t.x += random.uniform(-3, 3)
+                if random.random() < 0.15:
+                    t.say("dots", 1.0)
 
     def _wave_end(self, wv):
         for tid in list(wv.riders):
@@ -1519,6 +1575,9 @@ class World:
     def _move_visitor(self, v, dt):
         v.t += dt
         v.anim += dt
+        if getattr(v, "flip_t", 0) > 0:                          # ひっくり返ってジタバタ(動かない)
+            v.flip_t -= dt
+            return
         cfg = VISITORS[v.kind]
         if v.t > cfg["stay"] or (v.kind == "coconut" and self.night < 0.3):
             v.leaving = True
@@ -1867,7 +1926,7 @@ class World:
                 r.parts.remove(random.choice(white))
                 changed = True
             if len(r.parts) < 13 and random.random() < grow * (0.3 if warm > CORAL_WARM_DAYS else 1.0):   # 育つ
-                a = r.drift + random.gauss(0, 0.8)
+                a = (r.drift + random.gauss(0, 0.8)) if random.random() < 0.3 else random.uniform(0, math.tau)
                 d = r.radius - 10 + random.uniform(-4, 6)
                 nx, ny = r.x + math.cos(a) * d, r.y + math.sin(a) * d * 0.75
                 if self.in_water(nx, ny + 20) and 15 < nx < self.w - 15 and ny > 15:
@@ -1885,7 +1944,7 @@ class World:
                     r.parts.remove(back)
                 changed = True
             if changed:
-                r.recenter()
+                r.recenter(CORAL_SHIFT)
                 self.reef_changed = True
 
     def plants_near(self, x, y, d):
@@ -2246,6 +2305,7 @@ class World:
         """dt は実時間(動き・表情)、bdt はカメの時間(年齢・おなか・眠気)。"""
         bdt = dt * TIME_SCALE if bdt is None else bdt
         t.anim += dt
+        t.emo_cd = getattr(t, "emo_cd", 0.0) - dt
         if t.emote_t > 0:
             t.emote_t -= dt
             if t.emote_t <= 0:
@@ -2307,7 +2367,7 @@ class World:
 
         st = t.state
         if st in ("flipped", "dance", "lay", "breathe", "petted", "cleaning", "wipeout", "mating", "idle",
-                  "nap", "drift", "bask"):
+                  "nap", "drift", "bask", "duck"):
             if st == "lay" and t.state_t > 0:
                 self._laying_scene(t, dt)
             elif st == "bask" and t.state_t > 0:
@@ -2441,6 +2501,15 @@ class World:
         if t.state != "swim" or not water:
             return
         g = t.g
+        if random.random() < dt / 420.0:                          # ときどき、ふと気持ちが顔に出る(まれに)
+            mood = (0.55 * g.get("cheer", 0.5) + 0.35 * t.joy - 0.5 * t.annoy
+                    + 0.3 * (t.health - 0.5) - (0.3 if t.energy < 0.3 else 0.0))
+            if mood > 0.45:
+                t.say(random.choice(("lunlun", "note", "diamond", "up", "club")), 2.0)
+            elif mood < 0.15:
+                t.say(random.choice(("down", "dots", "puff" if t.annoy > 0.3 else "sweat", "dots")), 2.0)
+            else:
+                t.say(random.choice(("club", "dots", "question", "diamond")), 1.8)
         if random.random() < dt * 0.006 * g["clumsy"] ** 2:      # おっちょこちょい
             kind = random.random()
             if kind < 0.4:
@@ -2879,7 +2948,7 @@ class World:
             hx, hy = math.cos(f.heading), math.sin(f.heading)
             dx, dy = f.x - hy * side + hx * 6 - t.x, f.y + hx * side + hy * 6 - t.y
             mul = 0.9 if math.hypot(dx, dy) > 10 else 0.5
-        elif st in ("sleep", "flipped", "lay", "breathe", "petted", "cleaning", "idle", "nap"):
+        elif st in ("sleep", "flipped", "lay", "breathe", "petted", "cleaning", "idle", "nap", "duck"):
             mul = 0.0
         elif st == "mating" and getattr(t, "mate_with", None):
             p = t.mate_with                                 # 寄りそってくるくる回る
@@ -3277,9 +3346,134 @@ class World:
             t.say("heart" if t.joy > 0.6 else random.choice(("note", "blush")), 1.2)
         else:
             t.annoy = min(1.0, t.annoy + 0.12 + 0.2 * t.g["temper"])
-            t.say("anger" if t.annoy > 0.4 else "sweat", 1.2)
+            t.say(("puff" if random.random() < 0.5 else "anger") if t.annoy > 0.4 else "sweat", 1.2)
             if t.annoy > 0.5:
                 t.state, t.state_t = "flee", 1.5
+
+    def new_name(self):
+        """識別個体の名前の候補。毎回ちがう名前にする(使った名前は覚えておく)。"""
+        used = set(getattr(self, "used_names", []))
+        used |= {t.name for t in self.turtles if t.name}
+        pool = [n for n in TURTLE_NAMES if n not in used]
+        if pool:
+            name = random.choice(pool)
+        else:                                                  # 用意した名前を使い切ったら、音を組み合わせて作る
+            for _ in range(50):
+                name = (random.choice(NAME_PARTS) + random.choice(NAME_PARTS)).capitalize()
+                if name not in used:
+                    break
+        self.used_names = (list(used) + [name])[-200:]
+        return name
+
+    def stir(self, x, y, dt):
+        """サンゴのあたりでカーソルをぐるぐる回すと、海の水がかき混ぜられて水温が下がり、サンゴが元気になる。"""
+        best = None
+        for rf in self.reefs:
+            if rf.kind == "coral" and math.hypot(rf.x - x, rf.y - y) < rf.radius + 25:
+                best = rf
+                break
+        st = getattr(self, "_stir", None)
+        if best is None or st is None or st[0] is not best:
+            self._stir = (best, math.atan2(y - (best.y if best else 0), x - (best.x if best else 0)), 0.0, self.time)
+            return False
+        rf, a0, acc, t0 = st
+        a = math.atan2(y - rf.y, x - rf.x)
+        da = (a - a0 + math.pi) % math.tau - math.pi
+        acc = acc * max(0.0, 1 - dt * 0.15) + da                 # 止めると、少しずつ忘れる
+        if abs(acc) > 3 * math.tau:                              # 3周ほど回すと
+            acc = 0.0
+            rf.last_clean = self.bio_time                        # 水温が下がる(しばらくのあいだ)
+            fixed = 0
+            for i, pp in enumerate(rf.parts):
+                if pp[3] == 4 and fixed < 2:
+                    rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
+                    fixed += 1
+            if fixed:
+                self.reef_changed = True
+            for _ in range(4):
+                self.fx.append(("ripple", rf.x + random.uniform(-20, 20), rf.y + random.uniform(-14, 14)))
+            self.fx.append(("emo:sparkle", rf.x, rf.y - rf.radius * 0.6))
+            self.sfx.append("whoosh")
+            if self.log_ok("stir", 120):
+                self.event("coral", "You stirred the water... the coral cooled down and looks healthier")
+            self._stir = (rf, a, acc, self.time)
+            return True
+        self._stir = (rf, a, acc, self.time)
+        return False
+
+    def creature_at(self, x, y):
+        """クリックした場所にいるカメ以外の生き物。"""
+        sh = self.shark
+        if sh and math.hypot(sh.x - x, sh.y - y) < 30:
+            return sh
+        best, bd = None, 1e9
+        for v in self.visitors:
+            r = 26 if v.kind in ("dolphin", "manta") else 14
+            d = math.hypot(v.x - x, v.y - y)
+            if not v.gone and d < r and d < bd:
+                best, bd = v, d
+        for o in list(self.jellies) + list(self.fish) + list(self.eggs):
+            d = math.hypot(o.x - x, o.y - y)
+            if d < 9 and d < bd:
+                best, bd = o, d
+        return best
+
+    def poke_creature(self, o):
+        """カメ以外の生き物をクリックしたときのリアクション。"""
+        emo = lambda name, dy=-14: self.fx.append(("emo:" + name, o.x, o.y + dy))
+        if o is self.shark:
+            emo("bang", -22)
+            o.vx = -o.vx * 1.5                                    # びくっとして向きを変える
+            self.sfx.append("splash")
+            return "shark"
+        if isinstance(o, Visitor):
+            k = o.kind
+            o.react_t = 2.0
+            if k in ("hermit", "coconut", "ghost"):              # ひっくり返ってジタバタ
+                o.flip_t = 2.2
+                emo("sweat")
+                self.sfx.append("flip")
+            elif k == "octopus":                                  # 墨をはいて逃げる
+                emo("bang")
+                for _ in range(3):
+                    self.fx.append(("ink", o.x + random.uniform(-6, 6), o.y + random.uniform(-5, 5)))
+                o.vx = (abs(o.vx) + 20) * random.choice((-1, 1))
+            elif k == "dolphin":
+                emo("note", -22)
+                self.sfx.append("dolphin")
+                self.fx.append(("splash", o.x, o.y))
+            elif k == "manta":
+                emo("lunlun", -22)
+                self.sfx.append("manta")
+            elif k == "bird":
+                emo("bang")
+                o.leaving = True
+            elif k == "moray":
+                emo("down")
+                o.leaving = True                                  # 岩に引っこむ
+            elif k == "squid":
+                emo("bang")
+                o.vx = -o.vx * 2
+            else:                                                 # クシクラゲ: きらっと光る
+                emo("diamond")
+                self.fx.append(("sparkle", o.x, o.y))
+            return k
+        if isinstance(o, Jelly):                                  # ぷるんとゆれて浮かぶ
+            o.y = max(10, o.y - 8)
+            emo("dots", -10)
+            self.fx.append(("ripple", o.x, o.y))
+            return "jelly"
+        if isinstance(o, Fish):                                   # 群れがぱっと散る
+            for f in self.fish:
+                if f.school is o.school and math.hypot(f.x - o.x, f.y - o.y) < 60:
+                    a = math.atan2(f.y - o.y, f.x - o.x) + random.uniform(-0.5, 0.5)
+                    f.vx, f.vy = math.cos(a) * 70, math.sin(a) * 70
+            emo("bang", -8)
+            return "fish"
+        if isinstance(o, Egg):                                    # 卵の中で、もぞもぞ
+            emo("dots", -8)
+            return "egg"
+        return None
 
     def poke(self, t):
         self.sfx.append("flip")
@@ -3318,6 +3512,7 @@ class World:
                "petted": "enjoying being petted", "to_bed": "heading to bed",
                "depart": "leaving for a faraway sea", "nap": "taking a nap", "drift": "drifting with the current",
                "buddy": "swimming with a friend", "bask": "basking in the sun at the surface",
+               "duck": "diving under the wave",
                "to_clean": "going to the cleaning station", "cleaning": "being cleaned by fish",
                "surf": "surfing!", "catch": "paddling out to catch the big wave", "wipeout": "wiped out!", "play": "playing with the visitor"}
         if not self.in_water(t.x, t.y) and t.state == "swim":
@@ -3554,7 +3749,8 @@ class World:
                 "family": {str(k): v for k, v in list(self.family.items())[-4000:]},
                 "kids": {str(k): v for k, v in self.kids.items() if k in self.family or
                          any(t.id == k for t in self.turtles)},
-                "memorials": self.memorials[-20:], "n_sharks": getattr(self, "n_sharks", 0)}
+                "memorials": self.memorials[-20:], "n_sharks": getattr(self, "n_sharks", 0),
+                "used_names": getattr(self, "used_names", [])[-200:]}
 
     @classmethod
     def from_dict(cls, d):
@@ -3607,6 +3803,7 @@ class World:
         wd.history = [tuple(h) for h in d.get("history", [])]
         wd.settings.update(d.get("settings", {}))
         wd.bio_time = d.get("bio_time", 0.0)
+        wd.used_names = list(d.get("used_names", []))
         wd.family = {int(k): tuple(v) for k, v in d.get("family", {}).items()}
         wd.kids = {int(k): v for k, v in d.get("kids", {}).items()}
         wd.memorials = d.get("memorials", [])
@@ -3812,6 +4009,12 @@ EMOTES = {
     "blush": ({"X": "#ff9cc0"}, ("XX...XX", "XXX.XXX", ".X...X.")),
     "flower": ({"X": "#ffb3d1", "o": "#ffe066"}, (".X.X.", "XXoXX", ".XoX.", "XXoXX", ".X.X.")),
     "dots": ({"X": "#ffffff"}, ("X.X.X",)),
+    "club": ({"X": "#7ad67a"}, ("..XXX..", "..XXX..", "XX.X.XX", "XXXXXXX", "XX.X.XX", "...X...", "..XXX..")),
+    "diamond": ({"X": "#9fe8ff"}, ("...X...", "..X.X..", ".X...X.", "X.....X", ".X...X.", "..X.X..", "...X...")),
+    "up": ({"X": "#ffe066"}, ("..X..", ".XXX.", "X.X.X", "..X..", "..X..", "..X..")),
+    "down": ({"X": "#9ab0ff"}, ("..X..", "..X..", "..X..", "X.X.X", ".XXX.", "..X..")),
+    "puff": ({"X": "#f4f4f4", "o": "#ff7a7a"}, (".XX...XX.", "XXXX.XXXX", ".XX.o.XX.", "...ooo...")),
+    "lunlun": ({"X": "#ff9de0"}, ("...X....X", "...XX...XX", "...X.X..X.X", "...X....X", ".XXX..XXX", "XXXX.XXXX", ".XX...XX.")),
     "sun": ({"X": "#ffb020", "o": "#ffe46a"}, ("X..X..X", ".X.X.X.", "..ooo..", "XXoooXX", "..ooo..", ".X.X.X.", "X..X..X")),
     "bubbles": ({"X": "#e6fbff", "o": "#9fe2ff"}, ("...XX", "..X.oX", "...XX.", ".X....", "XoX...", ".X....")),
     "egg": ({"X": "#fffdf0"}, (".XX.", "XXXX", "XXXX", "XXXX", ".XX.")),
@@ -4604,7 +4807,9 @@ class App:
             self.banner = "Welcome! A new sea turtle colony is born"
         else:
             self.world = world
+            n_memo = len(world.memorials)                     # 留守のあいだに亡くなった識別個体は、起動後に知らせる
             b, d, l = world.advance_offline(away)
+            self.memo_from = n_memo
             self.banner = ("While you were away: %s passed (%s in turtle time)\nBorn %d   Died %d   Eggs laid %d"
                            % (fmt_dur(away), fmt_dur(min(away * TIME_SCALE, OFFLINE_MAX)), b, d, l))
         self.banner_t = 8.0
@@ -4684,11 +4889,12 @@ class App:
         self.last_save = time.monotonic()
         self.prev_cursor = None
         self.mouse = None
+        self.prev_stir = None
         self.click_job = None
         self.long_job = None
         self.press = None
         self.memo_items = []
-        self.memo_seen = len(self.world.memorials)
+        self.memo_seen = getattr(self, "memo_from", len(self.world.memorials))
         self.draw_background()
 
         c.bind("<Motion>", self.on_motion)
@@ -4960,6 +5166,19 @@ class App:
         if len(self.fx_items) > 40:
             return
         c = self.canvas
+        if kind.startswith("emo:"):                       # 生き物の気持ちの記号が、ふわっと浮かぶ
+            img = self.emote_img.get(kind[4:])
+            if img is not None:
+                it = c.create_image(x, y, image=img, tags="fx")
+                self.fx_items.append([it, "hearts", x, y, 0.0, 1.6, 0, -10])
+                self.order_dirty = True
+            return
+        if kind == "ink":                                 # タコの墨
+            r0 = random.uniform(4, 8)
+            it = c.create_oval(x - r0, y - r0, x + r0, y + r0, fill="#2a2a3a", outline="", stipple="gray50", tags="fx")
+            self.fx_items.append([it, "ink", x, y, 0.0, 1.4, random.uniform(-6, 6), random.uniform(-4, 4)])
+            self.order_dirty = True
+            return
         if kind == "leaf":                          # ちぎれた葉が舞う
             for _ in range(5):
                 it = c.create_rectangle(x, y, x + 3, y + 3, fill=random.choice(("#5ee08a", "#2fa86a", "#8ff0b0")),
@@ -5038,9 +5257,12 @@ class App:
             if kind == "peck":
                 keep.append(f)
                 continue
-            if kind in ("hearts", "tear"):
+            if kind in ("hearts", "tear", "ink"):
                 px, py = x + f[6] * t, y + f[7] * t
-                if kind == "hearts":
+                if kind == "ink":
+                    r0 = 6 + 6 * t
+                    c.coords(it, px - r0, py - r0, px + r0, py + r0)
+                elif kind == "hearts":
                     c.coords(it, round(px), round(py))
                 else:
                     c.coords(it, px - 1.5, py - 2, px + 1.5, py + 2)
@@ -5073,6 +5295,9 @@ class App:
             t = self.world.hit(e.x, e.y, pad=0)
             if t:
                 self.world.pet(t, dist)
+            else:
+                self.world.stir(e.x, e.y, now - (self.prev_stir or now))   # サンゴのあたりで、ぐるぐる
+        self.prev_stir = now
 
     def on_leave(self, e):
         self.world.cursor = None
@@ -5113,8 +5338,7 @@ class App:
 
     def name_turtle(self, t, heir_of=None):
         import tkinter.simpledialog as sd
-        default = t.name or random.choice(("Kame", "Umi", "Sango", "Nami", "Hoshi", "Sora", "Mochi", "Kai",
-                                           "Luna", "Coral", "Pearl", "Marin", "Taro", "Hana"))
+        default = t.name or self.world.new_name()
         title = "Follow an heir" if heir_of else "Name this turtle"
         prompt = ("Name for #%d, a descendant of %s:" % (t.id, heir_of)) if heir_of else \
             ("Give #%d (%s, Lineage %s) a name.\nYou can follow its whole life." % (
@@ -5136,8 +5360,12 @@ class App:
             self.panel_t = 0.0
             if self.follow is None:
                 self.canvas.itemconfigure("panel", state="hidden")
-        elif self.world.in_water(x, y):
-            self.world.drop_jelly(x, y)
+        else:
+            o = self.world.creature_at(x, y)                   # ほかの生き物: なにかリアクションする
+            if o is not None:
+                self.world.poke_creature(o)
+            elif self.world.in_water(x, y):
+                self.world.drop_jelly(x, y)
 
     def on_double(self, e):
         if self.click_job:
@@ -5329,6 +5557,8 @@ class App:
         if t.state == "lay":                            # 産卵: 掘る・砂をかける間はひれを速く動かす
             digging = t.state_t > LAY_TIME * 0.7 or t.state_t < LAY_TIME * 0.25
             return (t.dir, int(t.anim / 0.12) % 2 if digging else 0, "normal", t.scale)
+        if t.state == "duck":                           # 波の下にもぐっている(うすく見える)
+            return (t.dir, 0, "weak", t.scale)
         if t.state in ("sleep", "petted", "idle", "nap", "drift"):
             return (t.dir, 0, "weak" if w.weak(t) else "normal", t.scale)
         if t.state == "surf":
@@ -5378,7 +5608,10 @@ class App:
                 self.order_dirty = True
         self._sync("visitor", w.visitors,
                    lambda v: self.vis_img[(v.kind + ("2" if getattr(v, "shell", 0) or getattr(v, "color", 0) else ""),
-                                           v.dir, int(v.anim / (0.25 if v.kind in ("dolphin", "ghost") else 0.5)) % 2)])
+                                           ((1 if int(v.anim / 0.12) % 2 else 3) if getattr(v, "flip_t", 0) > 0
+                                            else v.dir),
+                                           int(v.anim / (0.12 if getattr(v, "flip_t", 0) > 0 else
+                                                         0.25 if v.kind in ("dolphin", "ghost") else 0.5)) % 2)])
 
         seen = set()
         for t in w.turtles:
@@ -5491,7 +5724,7 @@ class App:
 
         if self.order_dirty:                                          # カメはいつも一番手前(見やすく)
             for tag in ("bg", "glit", "meadow", "plant", "reef", "wave", "bg2", "egg", "fish", "jelly",
-                        "rel", "visitor", "shark", "turtle", "fishtop", "fx", "ui", "panel", "tip", "memo"):
+                        "rel", "visitor", "shark", "turtle", "fish", "fishtop", "fx", "ui", "panel", "tip", "memo"):
                 c.tag_raise(tag)
             self.order_dirty = False
 
