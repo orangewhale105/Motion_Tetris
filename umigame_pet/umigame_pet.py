@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.6.0"
+VERSION = "7.7.0"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -61,7 +61,8 @@ TIME_SCALE = 36.0             # カメの時間の進み方: 実時間の40分 =
 # 年齢・寿命・おなかのすき具合・眠気・卵・水草の育ち方・朝昼夕夜 は「カメの時間」で進む。
 # 泳ぐ速さ・息継ぎ・アニメーション・波・訪問者の来る間隔(サメ30分など)は実時間のまま。
 JUVENILE_AGE = 6 * HOUR       # これより若いと一番小さい姿(カメの時間)
-ADULT_AGE = 20 * HOUR         # 大人になる年齢。寿命は平均 4〜5 日、最大 1 か月ほど(カメの時間)
+ADULT_AGE = 20 * HOUR         # 大人になる年齢(カメの時間。実時間で約33分)
+LIFE_DAY = 86400.0 * 36.0       # 寿命は「実時間の日」で決める: 平均 4〜5 日、運のよい個体は最大 1 か月ほど(Ver 7.7)
 MATE_COOLDOWN = 10 * HOUR     # (旧版の互換用)
 FEMALE_MATE_GAP = 1.0 * 24 * HOUR   # メスが次に交尾するまで(本物のウミガメは数年に1度。1回の交尾で何度も産む)
 MALE_MATE_GAP = 0.8 * 24 * HOUR     # オスが次に交尾するまで
@@ -105,6 +106,16 @@ JELLY_INTERVAL = 180.0
 CORAL_WARM_DAYS = 1.5         # カメがクリーニングに来ないまま、これだけたつと白化が始まる(カメの日)
 ROCK_DRIFT = 0.15            # 岩場の移動(カメの1時間あたりの点。ぶつかって向きを変えるので、実際は海藻の約1/30〜1/50)
 CORAL_SHIFT = 0.007            # サンゴが育ったり崩れたりしたとき中心が動く割合(海藻の約1/10の速さ)
+RAIN_GAP = 2.5 * 3600         # やさしい雨が降りだす間隔(実時間の平均。10分ほど降る)
+BOTTLE_GAP = 2.0 * 3600       # 手紙入りのびんが流れてくる間隔(実時間の平均)
+MILESTONE_DAYS = 30           # 群れの記念日(カメの30日 = 実時間で約20時間ごと)
+BOTTLE_NOTES = ("Take a deep breath. The sea is in no hurry.", "Slow is also a speed.",
+                "The tide always comes back.", "Today is a good day to float.", "Rest is part of the journey.",
+                "Little waves, big smiles.", "You are doing just fine.", "Even the moon takes its time.",
+                "Listen... the sea is humming.", "Somewhere, a turtle is napping just for you.",
+                "Drift a little. It's okay.", "Every shell was once a home.", "Kindness ripples outward.",
+                "The sun will rise again tomorrow.", "Small steps still reach the shore.",
+                "Be gentle with yourself today.", "Some days are for basking.", "The ocean remembers every wave.")
 JELLY_GROW = 0.12             # クラゲがふえる割合(カメの1時間あたり、ロジスティック)
 JELLY_K = 14                  # 海が養えるクラゲの数
 JELLY_DIE = 0.01              # 自然に死ぬ確率(カメの1時間あたり)
@@ -145,7 +156,7 @@ VIS_NAMES = {"dolphin": "dolphin", "manta": "manta ray", "coconut": "coconut cra
              "ghost": "ghost crab", "octopus": "octopus", "comb": "comb jelly", "moray": "moray eel",
              "squid": "squid", "bird": "frigatebird"}
 SHARK_KINDS = ("Tiger shark", "Bull shark", "Blacktip reef shark", "Hammerhead")
-LUCKY_RATE = 0.1              # 運のよい個体の割合(実時間で1週間ほど生きる)
+LUCKY_RATE = 0.06             # 運のよい個体の割合(実時間で 10〜30 日生きる)
 IMMIGRANT_GAP = (45 * 60, 90 * 60)   # (旧版の互換用。今は IMMIGRANT_RATE を使う)
 IMMIGRANT_RATE = 1.0          # 外来ガメが来る頻度: カメの1日あたり 1/(今いる数+1) 回
 FOOD_TO_BREED = 1.0           # 1匹あたりの食べられる海藻がこれより少ないと、恋をしない(増えすぎを防ぐ)
@@ -158,10 +169,10 @@ EMIGRATE_MIN = 6              # これより少ないときは旅立たない
 CRISIS_DAYS = 1000.0          # 絶滅の危機(嵐・赤潮・伝染病・不作)はカメの約1000日(実時間で約1か月)に1度。2匹ほどまで減る
 CRISIS_MIN_DAYS = 300.0       # 危機と危機の間は最低これだけあく(実時間で約8日)
 CRISIS_FATAL = 1.0 / 6.0      # 危機のうち全滅してしまう割合(実時間でおよそ半年に1度の絶滅)
-SICK_RATE = 0.018             # 病気になる確率(カメの1時間あたり、混み合いや空腹で上がる)
+SICK_RATE = 0.0006            # 病気になる確率(カメの1時間あたり、混み合いや空腹で上がる。寿命が長くなったので低く)
 VISIT_LOG_GAP = 900           # よく来る訪問者は、イベント欄には5分に1回だけ書く
 BIG_WAVE_GAP = (15 * 60, 40 * 60)
-N_WAVES = 8
+N_WAVES = 13                  # 小さな波の数(サーフィンしやすいように多め)
 N_SCHOOLS = 3
 FISH_PER_SCHOOL = 6
 FRIEND_AFF = 1.0              # この親しさ以上で友達
@@ -545,8 +556,8 @@ class Turtle:
         self.clean_cd = random.uniform(0, 3600)
         self.lucky = random.random() < LUCKY_RATE
         # 寿命(カメの時間): ふつうは 2.5〜6.5 日(平均 4〜5 日)、運のよい個体は 15〜30 日
-        self.lucky_life = (random.uniform(15, 30) if self.lucky else
-                           (2.5 + 4.0 * genome.get("life", 0.5)) * random.uniform(0.6, 1.4)) * DAY
+        self.lucky_life = (random.uniform(10, 30) if self.lucky else
+                           (2.5 + 3.0 * genome.get("life", 0.5)) * random.uniform(0.6, 1.4)) * LIFE_DAY
         self.groggy = 0.0         # 寝ぼけている時間(実時間)
         self.mate_with = None
         self.dash_t = random.uniform(0, 8)
@@ -671,7 +682,10 @@ class Turtle:
         t.aff = {int(k): v for k, v in d.get("aff", {}).items()}
         t.pets = d.get("pets", 0)
         t.lucky = d.get("lucky", t.lucky)
-        t.lucky_life = min(d.get("lucky_life", t.lucky_life), 30 * DAY)
+        ll = d.get("lucky_life", t.lucky_life)
+        if ll < 40 * DAY:                                  # 旧版(寿命がカメの日で数日): 実時間の日に直す
+            ll *= LIFE_DAY / DAY
+        t.lucky_life = min(ll, 30 * LIFE_DAY)
         t.origin = d.get("origin", "native")
         t.stored = d.get("stored")
         t.health = d.get("health", 0.75)
@@ -787,6 +801,14 @@ class Shark:
         self.dir = 1 if vx > 0 else 3
 
 
+class Bottle:
+    """ときどき沖を流れていく、手紙入りのびん。"""
+    kind = "bottle"
+
+    def __init__(self, x, y, vx):
+        self.x, self.y, self.vx, self.t = x, y, vx, 0.0
+
+
 class Visitor:
     """まれに来る生き物(イルカ・マンタ・ヤドカリ・ヤシガニ)。"""
 
@@ -838,7 +860,7 @@ class Wave:
             self.y0 = 6.0
         else:
             self.x = random.uniform(-20, w.w - 40)
-            self.len, self.amp = random.uniform(50, 120), random.uniform(2, 5)
+            self.len, self.amp = random.uniform(60, 150), random.uniform(2, 5)
             self.sp = random.uniform(6, 12)
             self.y0 = random.uniform(8, w.land_top * 0.35)
         self.y = random.uniform(self.y0, w.land_top * 0.9) if first else self.y0
@@ -951,7 +973,7 @@ class World:
         for i in range(n):
             x, y = self.water_point(40)
             t = Turtle(random_genome(), x, y, sex="FM"[i % 2], lineage=self.new_lineage())
-            t.age = ADULT_AGE + random.uniform(0.0, 0.1) * t.lifespan
+            t.age = ADULT_AGE + random.uniform(0.0, 0.6) * t.lifespan   # 年齢はばらばら(いっせいに寿命が来ないように)
             t.mate_cd = random.uniform(0, MATE_COOLDOWN * 0.5)
             self.turtles.append(t)
         self.seed_plants()
@@ -1172,6 +1194,7 @@ class World:
         self._decompose()
         self._crisis(bdt)
         self._emigrate(bdt)
+        self._calm_things(dt, bdt)
         self._decay_aff(dt)
         self._coral_step(bdt)
         self._trends()
@@ -1338,7 +1361,7 @@ class World:
                 self.sfx.append("flip")
                 return
         if t.state == "catch" or (t.state == "swim" and self.playful(t) and t.energy > 0.4
-                                  and random.random() < (0.6 if wv.big else 0.05 + 0.5 * max(0.0, g["surf"] - 0.7))):
+                                  and random.random() < (0.6 if wv.big else 0.08 + 0.9 * max(0.0, g["surf"] - 0.6))):
             t.state, t.surf = "surf", wv               # 波に乗って岸へ向かう
             t.stats["surf"] += 1
             end = self.land_top - 4 if wv.big else self.shore(t.x) - 6
@@ -1352,7 +1375,7 @@ class World:
             if not wv.big and self.time - self.surf_log_t > 180:
                 self.surf_log_t = self.time
                 self.event("surf", "%s is surfing!" % self.tag(t))
-        elif t.state in ("swim", "food", "drift", "watch", "idle") and self.in_water(t.x, t.y):
+        elif t.state in ("swim", "drift", "watch", "idle") and t.energy > 0.4 and self.in_water(t.x, t.y):
             if g.get("duck", 0.5) > 0.6:                           # もぐってやりすごす(ドルフィンスルー)
                 t.state, t.state_t = "duck", 1.4
                 self.fx.append(("ripple", t.x, t.y))
@@ -1450,7 +1473,7 @@ class World:
             return
         nf = sum(t.sex == "F" for t in alive)
         nm = len(alive) - nf
-        boost = 2.0 if pop < 3 else 1.0
+        boost = 2.0 if pop < 3 else 1.0 if pop < 5 else 0.05     # ふだんはまれ(寿命が長くなったので)
         if alive and (nf == 0 or nm == 0) and pop < POP_TARGET:
             boost = 6.0                                          # オスだけ・メスだけ: すぐに相手がやって来る
         if not force and random.random() >= IMMIGRANT_RATE * boost * bdt / DAY / (pop + 1):
@@ -1687,7 +1710,7 @@ class World:
         if d < 10:                                           # 急降下!
             v.tries += 1
             self.fx.append(("dust", tg.x, tg.y))
-            if random.random() < 0.45:
+            if random.random() < 0.3:
                 self._kill(tg, "being eaten", killer=v.name)
                 tg.dead_t = CORPSE_TIME - 1.0
                 self.fx.append(("bite", tg.x, tg.y))
@@ -1737,7 +1760,7 @@ class World:
             return
         for t in self.turtles:                                # 浜を這う子ガメが危ない
             if (t.alive and not t.adult and not self.in_water(t.x, t.y)
-                    and math.hypot(t.x - v.x, t.y - v.y) < 16 and random.random() < dt * 0.35):
+                    and math.hypot(t.x - v.x, t.y - v.y) < 16 and random.random() < dt * 0.2):
                 v.n = getattr(v, "n", self.ghost_no())
                 self._kill(t, "being eaten", killer="Ghost crab #%d" % v.n)
                 t.dead_t = CORPSE_TIME - 1.0
@@ -1835,7 +1858,7 @@ class World:
             d = math.hypot(dx, dy) or 1.0
             sp = 46.0
             if d < 22 + tg.radius:
-                if random.random() < (0.15 if tg.lucky else 0.35):
+                if random.random() < (0.01 if tg.lucky else 0.03):     # 食べられるのはまれ(たいていは逃げる)
                     self._kill(tg, "being eaten", killer=sh.name)
                     self.sfx.append("attack")
                     tg.dead_t = CORPSE_TIME - 1.0
@@ -1946,6 +1969,59 @@ class World:
             if changed:
                 r.recenter(CORAL_SHIFT)
                 self.reef_changed = True
+
+    def _calm_things(self, dt, bdt):
+        """癒しの小さな出来事: やさしい雨、流れてくる手紙入りのびん、群れの記念日。"""
+        self.rain = getattr(self, "rain", 0.0)
+        if self.rain > 0:
+            self.rain -= dt
+            for r in self.reefs:                                  # 雨で海が少し冷える(サンゴにうれしい)
+                if r.kind == "coral" and r.last_clean is not None:
+                    r.last_clean = min(self.bio_time, r.last_clean + bdt * 0.5)
+            if self.rain <= 0:
+                self.event("weather", "The rain stopped. The sea smells fresh and clean")
+        elif random.random() < dt / RAIN_GAP:
+            self.rain = random.uniform(6, 15) * 60
+            self.event("weather", "A gentle rain began to fall on the sea...")
+        b = getattr(self, "bottle", None)
+        if b is None:
+            if random.random() < dt / BOTTLE_GAP:
+                left = random.random() < 0.5
+                y = random.uniform(20, self.land_top * 0.6)
+                self.bottle = Bottle(-10 if left else self.w + 10, y, 3.0 if left else -3.0)
+        else:
+            b.t += dt
+            b.x += b.vx * dt
+            b.y += math.sin(b.t * 0.7) * 2 * dt
+            if b.x < -20 or b.x > self.w + 20:
+                self.bottle = None
+        day = int(self.bio_time // DAY)
+        last = getattr(self, "milestone", None)
+        if last is None:
+            self.milestone = day
+        elif day >= last + MILESTONE_DAYS:
+            self.milestone = day
+            alive = self.alive()
+            old = max(alive, key=lambda t: t.age, default=None)
+            msg = "The colony has lived together for %d days." % day
+            if old is not None:
+                msg += " The eldest is %s (%s)." % (self.tag(old), fmt_real(old.age))
+            self.event("milestone", msg)
+            for t in alive:
+                t.say("star", 2.0, force=False)
+
+    def open_bottle(self):
+        """流れてきたびんをクリック: 手紙のことばが読める。"""
+        b = getattr(self, "bottle", None)
+        if b is None:
+            return None
+        self.bottle = None
+        msg = random.choice(BOTTLE_NOTES)
+        self.event("bottle", "A message in a bottle: \"%s\"" % msg)
+        self.fx.append(("emo:sparkle", b.x, b.y - 10))
+        self.sfx.append("bell")
+        self.banner_msg = msg
+        return msg
 
     def plants_near(self, x, y, d):
         return sum(1 for p in self.plants if (p.x - x) ** 2 + (p.y - y) ** 2 < d * d)
@@ -2121,8 +2197,11 @@ class World:
     def hatchling_leave(self):
         """子ガメが外洋へ旅立つ割合。海藻が少ないほど多い(15〜80%)。"""
         fp = getattr(self, "_food_per", 1.5)
-        n = len(self.alive())                                 # ふだんはほとんど残る。増えすぎたときだけ外洋へ
-        return min(0.7, max(0.0, (n - COLONY_SOFT) / 10.0)) + (0.3 if fp < EMIGRATE_FOOD else 0.0)
+        n = len(self.alive())                                 # 子ガメの多くは外洋へ。仲間が少ないほど、この海に残る
+        stay = min(0.6, max(0.03, (POP_TARGET + 1 - n) / POP_TARGET * 0.45))
+        if fp < EMIGRATE_FOOD:
+            stay *= 0.5
+        return 1.0 - stay
 
     def _emigrate(self, bdt, offline=False):
         """カメが増えて海藻が足りなくなると、何匹かは他の海域へ旅立つ(二度と戻らない)。"""
@@ -2501,6 +2580,8 @@ class World:
         if t.state != "swim" or not water:
             return
         g = t.g
+        if getattr(self, "rain", 0) > 0 and random.random() < dt / 300.0:   # 雨つぶを見上げる
+            t.say(random.choice(("diamond", "note", "dots")), 1.6)
         if random.random() < dt / 420.0:                          # ときどき、ふと気持ちが顔に出る(まれに)
             mood = (0.55 * g.get("cheer", 0.5) + 0.35 * t.joy - 0.5 * t.annoy
                     + 0.3 * (t.health - 0.5) - (0.3 if t.energy < 0.3 else 0.0))
@@ -2781,11 +2862,9 @@ class World:
             self._mate_new, self.mates_today = False, 0
             n = getattr(self, "_pop", POP_TARGET)                 # 卵も数える
             if n < POP_TARGET - 3:
-                self.mate_quota = 3 if n < POP_TARGET - 4 else 2  # 少ないときは 2〜3 ペア
-            elif n < POP_TARGET + 1:
-                self.mate_quota = random.choice((1, 1, 2))
+                self.mate_quota = 2 if n < POP_TARGET - 5 else 1  # 少ないときは毎朝
             elif n < COLONY_SOFT:
-                self.mate_quota = 1 if random.random() < 0.5 else 0
+                self.mate_quota = 1 if random.random() < 0.2 else 0   # ふだんは、ときどき朝に1ペア
             else:
                 self.mate_quota = 0
         return self.mates_today < self.mate_quota
@@ -3220,15 +3299,13 @@ class World:
                 if d2 > r * r:
                     continue
                 d = math.sqrt(d2) or 0.01
-                sa, sb = a.state == "sleep", b.state == "sleep"
-                if not (sa and sb):                          # 眠っているカメは押されない(起きている方がよける)
-                    push = (r - d) * 0.25 * (1.6 if sa or sb else 1)
-                    if not sa:
-                        a.x -= dx / d * push
-                        a.y -= dy / d * push
-                    if not sb:
-                        b.x += dx / d * push
-                        b.y += dy / d * push
+                sa, sb = a.state in ("sleep", "nap"), b.state in ("sleep", "nap")
+                if not (sa or sb):                           # 眠っているカメとはぶつからない(上をすいっと泳いで通る)
+                    push = (r - d) * 0.25
+                    a.x -= dx / d * push
+                    a.y -= dy / d * push
+                    b.x += dx / d * push
+                    b.y += dy / d * push
                 if ((a.state == "court" and a.target is b) or (b.state == "court" and b.target is a)) \
                         and a.sex != b.sex and self._can_mate(a) and self._can_mate(b):
                     self._start_mating(a, b)
@@ -3270,7 +3347,7 @@ class World:
                        "par": "#%d x #%d" % (mom.id, dad.id)} for _ in range(n)]
         mom.nest = None
         mom.stored = {"dg": dad.g, "dad": dad.id, "dgen": dad.generation,
-                      "left": 2 if self._pop < POP_TARGET - 2 else 1 if self._pop < POP_TARGET + 2 else 0,
+                      "left": 1 if self._pop < POP_TARGET - 2 else 0,
                       "t": CLUTCH_GAP * random.uniform(0.8, 1.2)}      # 次の産卵も、この父親の子
         self.event("mate", "%s and %s %s" % (self.tag(mom), self.tag(dad),
                                              "renewed their bond" if again else "fell in love and mated"))
@@ -3402,7 +3479,10 @@ class World:
         return False
 
     def creature_at(self, x, y):
-        """クリックした場所にいるカメ以外の生き物。"""
+        """クリックした場所にいるカメ以外の生き物(と、流れてきたびん)。"""
+        b = getattr(self, "bottle", None)
+        if b is not None and math.hypot(b.x - x, b.y - y) < 12:
+            return b
         sh = self.shark
         if sh and math.hypot(sh.x - x, sh.y - y) < 30:
             return sh
@@ -3421,6 +3501,8 @@ class World:
     def poke_creature(self, o):
         """カメ以外の生き物をクリックしたときのリアクション。"""
         emo = lambda name, dy=-14: self.fx.append(("emo:" + name, o.x, o.y + dy))
+        if isinstance(o, Bottle):
+            return "bottle" if self.open_bottle() else None
         if o is self.shark:
             emo("bang", -22)
             o.vx = -o.vx * 1.5                                    # びくっとして向きを変える
@@ -3523,8 +3605,9 @@ class World:
         head = ("\u2605 %s  #%d" % (t.name, t.id)) if t.name else "#%d" % t.id
         lines = ["%s  %s  Lineage %s  Gen %d" % (head, "Female" if t.sex == "F" else "Male",
                                                   t.lineage, t.generation),
-                 "Age %s%s%s" % (fmt_dur(t.age), (" / " + fmt_dur(t.lifespan)) if not t.lucky else "",
-                                 "  (young)" if not t.adult else ""),
+                 "Age %s%s  (turtle time %s)%s" % (fmt_real(t.age), (" / about " + fmt_real(t.lifespan))
+                                                   if not t.lucky else "", fmt_dur(t.age),
+                                                   "  (young)" if not t.adult else ""),
                  "Health %d%% (%s%s)   Belly: %s   Mood: %s" % (
                      round(t.health * 100), "Very fit" if t.health > 0.8 else "Good" if t.health > 0.6 else
                      "So-so" if t.health > 0.35 else "Weak", ", sick" if t.sick > 0 else "", health, mood),
@@ -3692,7 +3775,7 @@ class World:
                 self._kill(t, "starvation")
             elif t.age >= t.lifespan:
                 self._kill(t, "old age")
-        if random.random() < dt / TIME_SCALE / (sum(SHARK_GAP) / 2) * 0.12:   # サメに食べられるのはまれ
+        if random.random() < dt / TIME_SCALE / (sum(SHARK_GAP) / 2) * 0.01:   # サメに食べられるのはまれ
             big = [t for t in self.turtles if t.alive and t.scale >= SHARK_PREY_SCALE]
             if big:
                 self._kill(random.choice(big), "being eaten", killer="a shark")
@@ -3750,7 +3833,7 @@ class World:
                 "kids": {str(k): v for k, v in self.kids.items() if k in self.family or
                          any(t.id == k for t in self.turtles)},
                 "memorials": self.memorials[-20:], "n_sharks": getattr(self, "n_sharks", 0),
-                "used_names": getattr(self, "used_names", [])[-200:]}
+                "used_names": getattr(self, "used_names", [])[-200:], "milestone": getattr(self, "milestone", None)}
 
     @classmethod
     def from_dict(cls, d):
@@ -3804,6 +3887,7 @@ class World:
         wd.settings.update(d.get("settings", {}))
         wd.bio_time = d.get("bio_time", 0.0)
         wd.used_names = list(d.get("used_names", []))
+        wd.milestone = d.get("milestone")
         wd.family = {int(k): tuple(v) for k, v in d.get("family", {}).items()}
         wd.kids = {int(k): v for k, v in d.get("kids", {}).items()}
         wd.memorials = d.get("memorials", [])
@@ -3942,6 +4026,16 @@ def load_world(folder):
         return world, max(0.0, time.time() - float(data.get("saved_at", time.time())))
     except (OSError, ValueError, KeyError, TypeError):
         return None, 0.0
+
+
+def fmt_real(game_sec):
+    """カメの時間を実時間になおして表す(寿命は実時間で数日)。"""
+    r = game_sec / TIME_SCALE
+    if r < 3600:
+        return "%d min" % max(1, r // 60)
+    if r < 86400:
+        return "%.1f hours" % (r / 3600)
+    return "%.1f days" % (r / 86400)
 
 
 def fmt_dur(sec):
@@ -4822,6 +4916,9 @@ class App:
         self.bg_tint = None
         self.make_tinted_images((1, 1, 1))
         self.shark_item = None
+        self.bottle_item = None
+        self.bottle_img = self._img(("..X..", ".XXX.", "XoooX", "XowoX", "XoooX", "XoooX", ".XXX."),
+                                    {"X": "#5fb88a", "o": "#bfeedd", "w": "#fff6d8"}, 2)
         self.bg_items = []
         self.reef_items = []
         self.foam = c.create_line(0, 0, 1, 1, fill="#ffffff", width=2, tags="bg2")
@@ -4847,7 +4944,7 @@ class App:
                           for _ in range(3)]
         self.help = c.create_text(0, 0, anchor="sw", fill="#9a7a3c", font=("", 8), tags="ui",
                                   text="Click: status  Dbl-click: flip  Stroke: pet  Click water: jellyfish  "
-                                       "Right-click water: seaweed  T: on top  L: lineage  R: friends")
+                                       "Right-click water: seaweed  T: on top  H: hide info  F11: full screen")
         # 音(波の音・効果音)と ON/OFF ボタン
         st = self.world.settings
         self.sound = SoundSystem(st["waves"], st["fx"], waves_vol=st["waves_vol"], fx_vol=st["fx_vol"])
@@ -4915,6 +5012,10 @@ class App:
             self.root.bind("<KeyPress-%s>" % k, self.toggle_rel)
         for k in ("w", "W"):
             self.root.bind("<KeyPress-%s>" % k, lambda e: self.toggle_sound("waves"))
+        for k in ("h", "H"):                     # 表示を消して、海とカメだけに(スクリーンセーバーのように)
+            self.root.bind("<KeyPress-%s>" % k, self.toggle_zen)
+        self.root.bind("<F11>", self.toggle_full)
+        self.root.bind("<Escape>", lambda e: self.toggle_full(off=True))
         for k in ("o", "O"):                     # 保存先を変える
             self.root.bind("<KeyPress-%s>" % k, lambda e: self.change_save_dir())
         for k in ("f", "F"):
@@ -5166,6 +5267,16 @@ class App:
         if len(self.fx_items) > 40:
             return
         c = self.canvas
+        if kind == "rain":                                # 雨つぶの小さな波紋(音は出さない)
+            it = c.create_oval(x, y, x, y, outline="#e8fbff", tags="fx")
+            self.fx_items.append([it, "rainring", x, y, 0.0, 0.7])
+            self.order_dirty = True
+            return
+        if kind == "meteor":                              # 流れ星(水面に映る光のすじ)
+            it = c.create_line(x, y, x, y, fill="#fffbe0", width=2, tags="fx")
+            self.fx_items.append([it, "meteor", x, y, 0.0, 0.9, random.uniform(90, 140), random.uniform(25, 45)])
+            self.order_dirty = True
+            return
         if kind.startswith("emo:"):                       # 生き物の気持ちの記号が、ふわっと浮かぶ
             img = self.emote_img.get(kind[4:])
             if img is not None:
@@ -5266,6 +5377,17 @@ class App:
                     c.coords(it, round(px), round(py))
                 else:
                     c.coords(it, px - 1.5, py - 2, px + 1.5, py + 2)
+                keep.append(f)
+                continue
+            if kind == "rainring":
+                r = 1 + 5 * t / life
+                c.coords(it, x - r, y - r * 0.6, x + r, y + r * 0.6)
+                keep.append(f)
+                continue
+            if kind == "meteor":
+                hx, hy = x + f[6] * t, y + f[7] * t
+                tl = min(t, 0.25)
+                c.coords(it, hx - f[6] * tl, hy - f[7] * tl, hx, hy)
                 keep.append(f)
                 continue
             if kind == "plankton":
@@ -5384,6 +5506,16 @@ class App:
     def on_shift_click(self, e):
         if not self.world.hit(e.x, e.y):
             self.world.drop_plant(e.x, e.y)
+
+    def toggle_zen(self, e=None):
+        self.zen = not getattr(self, "zen", False)
+        if not self.zen:
+            self.canvas.itemconfigure("ui", state="normal")
+            self.banner, self.banner_t = "Info shown (H to hide)", 1.5
+
+    def toggle_full(self, e=None, off=False):
+        self.full = False if off else not getattr(self, "full", False)
+        self.root.attributes("-fullscreen", self.full)
 
     def toggle_topmost(self, e=None):
         self.topmost = not self.topmost
@@ -5691,6 +5823,27 @@ class App:
             c.delete(self.shark_item)
             self.shark_item = None
 
+        if getattr(w, "rain", 0) > 0:                   # やさしい雨: 水面に小さな波紋
+            for _ in range(int(dt * 7) + (random.random() < dt * 7 % 1)):
+                x, y = random.uniform(0, w.w), random.uniform(0, w.land_top)
+                self.add_fx("rain", x, y)
+        if w.night > 0.7 and random.random() < dt / 200.0:  # 夜: 流れ星が海に映る
+            self.add_fx("meteor", random.uniform(w.w * 0.1, w.w * 0.8), random.uniform(10, w.land_top * 0.4))
+            if random.random() < 0.3 and w.log_ok("meteor", 600):
+                w.event("weather", "A shooting star was reflected on the sea... make a wish")
+        b = getattr(w, "bottle", None)
+        if b is not None:
+            if self.bottle_item is None:
+                self.bottle_item = c.create_image(b.x, b.y, image=self.bottle_img, tags="visitor")
+                self.order_dirty = True
+            c.coords(self.bottle_item, round(b.x), round(b.y))
+        elif self.bottle_item is not None:
+            c.delete(self.bottle_item)
+            self.bottle_item = None
+        msg = getattr(w, "banner_msg", None)
+        if msg:
+            self.banner, self.banner_t = "\u2709 " + msg, 6.0
+            w.banner_msg = None
         self.play_sounds()
         for kind, x, y in w.fx:
             self.add_fx(kind, x, y)
@@ -5727,6 +5880,9 @@ class App:
                         "rel", "visitor", "shark", "turtle", "fish", "fishtop", "fx", "ui", "panel", "tip", "memo"):
                 c.tag_raise(tag)
             self.order_dirty = False
+        if getattr(self, "zen", False):                       # H: 海とカメだけ(文字やボタンを隠す)
+            for tag in ("ui", "panel", "tip"):
+                c.itemconfigure(tag, state="hidden")
 
         self.hud_t -= dt
         if self.hud_t <= 0:
