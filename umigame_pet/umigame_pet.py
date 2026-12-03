@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.7.0"
+VERSION = "7.7.1"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -172,7 +172,7 @@ CRISIS_FATAL = 1.0 / 6.0      # 危機のうち全滅してしまう割合(実�
 SICK_RATE = 0.0006            # 病気になる確率(カメの1時間あたり、混み合いや空腹で上がる。寿命が長くなったので低く)
 VISIT_LOG_GAP = 900           # よく来る訪問者は、イベント欄には5分に1回だけ書く
 BIG_WAVE_GAP = (15 * 60, 40 * 60)
-N_WAVES = 13                  # 小さな波の数(サーフィンしやすいように多め)
+N_WAVES = 8                   # 小さな波の数
 N_SCHOOLS = 3
 FISH_PER_SCHOOL = 6
 FRIEND_AFF = 1.0              # この親しさ以上で友達
@@ -860,7 +860,7 @@ class Wave:
             self.y0 = 6.0
         else:
             self.x = random.uniform(-20, w.w - 40)
-            self.len, self.amp = random.uniform(60, 150), random.uniform(2, 5)
+            self.len, self.amp = random.uniform(50, 120), random.uniform(2, 5)
             self.sp = random.uniform(6, 12)
             self.y0 = random.uniform(8, w.land_top * 0.35)
         self.y = random.uniform(self.y0, w.land_top * 0.9) if first else self.y0
@@ -993,6 +993,8 @@ class World:
                 y = random.uniform(lt * y_lo, lt * y_hi)
                 if x + r0 > self.w - 230 and y - r0 < 130:             # 右上のグラフの下は避ける
                     continue
+                if y + r0 * 0.75 + 8 > self.shore(x):                  # 砂浜にかからないように
+                    continue
                 if all(math.hypot(o.x - x, o.y - y) > o.radius + r0 + 18 for o in self.reefs):
                     break
             self.reefs.append(Reef(x, y, kind, random.randrange(10 ** 6), n=n))
@@ -1001,7 +1003,26 @@ class World:
             place("rock", n, 0.3, 0.85)
         for _ in range(4):
             place("coral", random.randint(7, 10), 0.25, 0.85)
+        self.keep_reefs_in_water()
         self.seed_fish()
+
+    def keep_reefs_in_water(self):
+        """サンゴや岩が陸地(砂浜)にかからないようにする。陸にかかった部分は取りのぞき、岩場は海側へずらす。"""
+        changed = False
+        for r in list(self.reefs):
+            land = [p for p in r.parts if r.y + p[1] + 6 > self.shore(r.x + p[0])]
+            if not land:
+                continue
+            changed = True
+            if r.kind == "rock":
+                over = max(r.y + p[1] + 6 - self.shore(r.x + p[0]) for p in land)
+                r.y -= over + 2
+            else:
+                r.parts = [p for p in r.parts if p not in land]
+                if len(r.parts) < 2:
+                    self.reefs.remove(r)
+        if changed:
+            self.reef_changed = True
 
     def seed_fish(self):
         """熱帯魚: サンゴ礁ごとに群れがあり、数はサンゴの大きさに比例する。"""
@@ -1896,6 +1917,7 @@ class World:
         if self.coral_t < HOUR:
             return
         self.coral_t = 0.0
+        self.keep_reefs_in_water()
         corals = [r for r in self.reefs if r.kind == "coral"]
         self._rock_drift()
         if len(corals) < 9 and random.random() < (0.06 if corals else 0.3):    # 新しいサンゴ礁(サンゴの近くにできやすい)
@@ -1905,7 +1927,7 @@ class World:
                     a = random.uniform(0, math.tau)
                     d = o.radius + random.uniform(45, 110)
                     x, y = o.x + math.cos(a) * d, o.y + math.sin(a) * d * 0.75
-                    if not self.in_water(x, y + 30) or not (30 < x < self.w - 30 and y > 20):
+                    if y + 40 > self.shore(x) - 8 or not (30 < x < self.w - 30 and y > 20):
                         continue
                 else:
                     x, y = self.water_point(40)
@@ -1952,7 +1974,7 @@ class World:
                 a = (r.drift + random.gauss(0, 0.8)) if random.random() < 0.3 else random.uniform(0, math.tau)
                 d = r.radius - 10 + random.uniform(-4, 6)
                 nx, ny = r.x + math.cos(a) * d, r.y + math.sin(a) * d * 0.75
-                if self.in_water(nx, ny + 20) and 15 < nx < self.w - 15 and ny > 15:
+                if ny + 10 < self.shore(nx) - 4 and 15 < nx < self.w - 15 and ny > 15:
                     r.parts.append((nx - r.x, ny - r.y, random.choice(("branch", "branch", "brain", "fan", "table")),
                                     random.randrange(4)))
                     changed = True
@@ -2198,7 +2220,7 @@ class World:
         """子ガメが外洋へ旅立つ割合。海藻が少ないほど多い(15〜80%)。"""
         fp = getattr(self, "_food_per", 1.5)
         n = len(self.alive())                                 # 子ガメの多くは外洋へ。仲間が少ないほど、この海に残る
-        stay = min(0.6, max(0.03, (POP_TARGET + 1 - n) / POP_TARGET * 0.45))
+        stay = min(0.6, max(0.04, (POP_TARGET + 2 - n) / POP_TARGET * 0.5))
         if fp < EMIGRATE_FOOD:
             stay *= 0.5
         return 1.0 - stay
@@ -2864,7 +2886,7 @@ class World:
             if n < POP_TARGET - 3:
                 self.mate_quota = 2 if n < POP_TARGET - 5 else 1  # 少ないときは毎朝
             elif n < COLONY_SOFT:
-                self.mate_quota = 1 if random.random() < 0.2 else 0   # ふだんは、ときどき朝に1ペア
+                self.mate_quota = 1 if random.random() < 0.3 else 0   # ふだんは、ときどき朝に1ペア
             else:
                 self.mate_quota = 0
         return self.mates_today < self.mate_quota
@@ -3461,8 +3483,8 @@ class World:
             acc = 0.0
             rf.last_clean = self.bio_time                        # 水温が下がる(しばらくのあいだ)
             fixed = 0
-            for i, pp in enumerate(rf.parts):
-                if pp[3] == 4 and fixed < 2:
+            for i, pp in enumerate(rf.parts):                   # 白化した部分がすべて色を取りもどす
+                if pp[3] == 4:
                     rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
                     fixed += 1
             if fixed:
@@ -3472,7 +3494,8 @@ class World:
             self.fx.append(("emo:sparkle", rf.x, rf.y - rf.radius * 0.6))
             self.sfx.append("whoosh")
             if self.log_ok("stir", 120):
-                self.event("coral", "You stirred the water... the coral cooled down and looks healthier")
+                self.event("coral", "You stirred the water... the bleached coral got its color back!" if fixed
+                           else "You stirred the water... the coral cooled down and looks healthier")
             self._stir = (rf, a, acc, self.time)
             return True
         self._stir = (rf, a, acc, self.time)
@@ -3886,6 +3909,7 @@ class World:
         wd.history = [tuple(h) for h in d.get("history", [])]
         wd.settings.update(d.get("settings", {}))
         wd.bio_time = d.get("bio_time", 0.0)
+        wd.keep_reefs_in_water()                       # 旧版で陸にかかったサンゴ・岩を直す
         wd.used_names = list(d.get("used_names", []))
         wd.milestone = d.get("milestone")
         wd.family = {int(k): tuple(v) for k, v in d.get("family", {}).items()}
@@ -4153,9 +4177,9 @@ REEF_ART = {
     "rock1": ("..oooo..", ".oXXXXo.", "oXXXXXXx", "XXXXXxXx", ".XXxxxx.", "..xxxx.."),
     "rock2": ("...oooo...", "..oXXXXo..", ".oXXXXXXo.", "oXXXXXXXXx", "XXXXXXxXxx", ".XXXxxxxx.", "..xxxxxx.."),
 }
-CORAL_COLORS = (("#ff9fb4", "#d9708a", "#ffd0dc"), ("#ffb27a", "#d9844a", "#ffd9b8"),
-                ("#c9a2ff", "#9a72d6", "#e7d6ff"), ("#ffe27a", "#d6b64a", "#fff2b8"),
-                ("#f4f4f0", "#c8c8c0", "#ffffff"))          # 最後は白化したサンゴ
+CORAL_COLORS = (("#ff7f9e", "#c9506e", "#ffadc2"), ("#ff9a52", "#c96a2c", "#ffbe8a"),
+                ("#b483ff", "#8155c9", "#cfaeff"), ("#ffcf33", "#c99d16", "#ffe070"),
+                ("#fbfbf8", "#cfcfc8", "#ffffff"))          # 最後だけが白(白化したサンゴ)。元から白いサンゴはない
 ROCK_COLORS = ("#8395a6", "#5f7182", "#aebdca")
 FISH_ART = {   # 右向き(左が尾びれ、右が頭)
     "yellow": ({"X": "#ffe04a", "e": "#222222"}, ("X.XXX..", "XXXXXeX", "X.XXX..")),

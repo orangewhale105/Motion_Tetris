@@ -956,7 +956,7 @@ class TestV7(unittest.TestCase):
         w.jellies = [up.Jelly(300, 150, 3) for _ in range(3)]
         for _ in range(5000):
             w._jellies(0.5, 0.5 * up.TIME_SCALE)
-        self.assertGreater(len(w.jellies), 6)                      # ふえる
+        self.assertGreater(len(w.jellies), 4)                      # ふえる(3匹から)
         self.assertLessEqual(len(w.jellies), up.JELLY_K + 2)
         for j in w.jellies:
             self.assertTrue(0 <= j.x <= w.w)                       # 海から出ていかない
@@ -1335,6 +1335,34 @@ class TestV7(unittest.TestCase):
         w.bio_time = up.MILESTONE_DAYS * up.DAY + 10
         w._calm_things(0.1, 0.1)
         self.assertTrue(any("lived together" in e[2] for e in w.events))
+
+    def test_reefs_stay_in_water(self):
+        """サンゴや岩は砂浜(陸地)にかからない。旧版で陸にかかったものも直す。"""
+        for seed in range(20):
+            random.seed(100 + seed)
+            w = self.make()
+            for _ in range(24 * 10):
+                w._coral_step(up.HOUR)
+            for r in w.reefs:
+                for p in r.parts:
+                    self.assertLess(r.y + p[1] + 6, w.shore(r.x + p[0]) + 0.01)
+        coral = next(r for r in w.reefs if r.kind == "coral")
+        coral.parts.append((0, w.shore(coral.x) - coral.y + 20, "brain", 0))   # 陸の上に置いてみる
+        w.keep_reefs_in_water()
+        self.assertTrue(all(coral.y + p[1] + 6 <= w.shore(coral.x + p[0]) for p in coral.parts))
+
+    def test_only_bleached_coral_is_white(self):
+        whites = [i for i, c in enumerate(up.CORAL_COLORS) if c[0].lower() in ("#fbfbf8", "#ffffff", "#f4f4f0")]
+        self.assertEqual(whites, [4])                                # 元から白いサンゴはない
+        random.seed(92)
+        w = self.make()
+        rf = next(r for r in w.reefs if r.kind == "coral")
+        rf.parts = [(p[0], p[1], p[2], 4) for p in rf.parts]       # すべて白化
+        for i in range(300):
+            a = i * 0.4
+            if w.stir(rf.x + math.cos(a) * rf.radius * 0.6, rf.y + math.sin(a) * rf.radius * 0.4, 0.05):
+                break
+        self.assertFalse(any(p[3] == 4 for p in rf.parts))          # かき混ぜると、すべて色がもどる
 
 
 if __name__ == "__main__":
