@@ -3,43 +3,47 @@
 """
 Gemini 連続ワーク作成アプリ
 
-1つのウインドウに5つの作業場所を並べ、それぞれに定型プロンプトを設定できる。
+1つのウインドウに5つの作業場所を並べ、それぞれで定型プロンプトを使って Gemini に解答を作らせる。
 各作業場所(上から):
   ・インジケータ(アイドル / 解答生成中 / 解答生成済み / コピー済み)
-  ・プロンプトタイトル(1行)と定型プロンプト(編集可能。起動時に前回の内容を表示)
-  ・補足情報の入力欄
-  ・生成ボタン: 「定型プロンプト + 補足情報」を Gemini に送り、解答を一番下に表示
+  ・プロンプトタイトル(登録済みの定型プロンプトから選択可)+[登録][削除]
+  ・定型プロンプト(編集可能。起動時に前回の内容を表示)
+  ・補足情報の入力欄と[生成]
   ・解答(Ctrl+C でコピー → 「コピー済み」。選択なしなら解答全体をコピー)
   ・戻る / 進む: 過去の指示と生成結果を表示
 3つの欄の境界線は画面幅いっぱいの1本で作業1〜5に共通。ドラッグすると5つ全部が同時に変わる。
 位置はPCごとに記録して次回起動時に復元する。
 各テキスト欄は Ctrl+Z / Ctrl+Y で30ステップまで元に戻す・やり直しができる。
 
-必要なもの: Python 3.9以上(tkinter同梱の通常版)。google-genai は起動時に自動インストール。
+画面は PySide6(Qt)。日本語入力の変換中の文字を入力欄の中に直接表示するため
+(tkinter では変換中の文字が別の小窓に出ていた)。
+
+必要なもの: Python 3.9以上。PySide6 と google-genai は起動時に自動インストール。
 APIキー: 画面上部の欄に入力(Google AI Studio で取得)。環境変数 GEMINI_API_KEY でも可。
 
 保存ファイル:
   本ファイルと同じフォルダ
-    gemini_work_settings.json … APIキー・モデル名・各作業のタイトルと定型プロンプト
+    gemini_work_settings.json … APIキー・モデル名・各作業のタイトルと定型プロンプト・登録した定型プロンプト
     gemini_work_history.json  … 記録(日時・タイトル・定型プロンプト・補足情報・解答)
   PCごと(Windows: %APPDATA%\\GeminiWork、他: ~/.config/GeminiWork)
-    layout.json … ウインドウの大きさと境界の位置
+    layout.json … ウインドウの位置・大きさと境界線の位置
 """
 
 import datetime
+import importlib
 import json
 import os
 import queue
 import subprocess
 import sys
 import threading
-import tkinter as tk
-from tkinter import messagebox
+import time
 
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 APP_TITLE = f"Gemini 連続ワーク作成 Ver {VERSION}"
 NUM_WORKS = 5
 UNDO_STEPS = 30
+UNDO_GROUP_SEC = 1.0   # 続けて入力した文字はこの間隔以内なら1ステップにまとめる
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # 新規ユーザーには提供終了したモデル。保存済み設定にあれば DEFAULT_MODEL に置き換える
 RETIRED_MODELS = {"gemini-2.5-flash"}
@@ -66,23 +70,51 @@ STATES = {
 }
 
 
-def ensure_genai():
-    """google-genai が無ければ pip install する。"""
-    try:
-        from google import genai  # noqa: F401
-        return True
-    except ImportError:
-        pass
+# ---------------------------------------------------------------- 準備
+def ensure_packages():
+    """PySide6 と google-genai が無ければ pip install する。戻り値: (成功, エラー文)"""
+    missing = []
+    for mod, pkg in (("PySide6", "PySide6"), ("google.genai", "google-genai")):
+        try:
+            importlib.import_module(mod)
+        except ImportError:
+            missing.append(pkg)
+    if not missing:
+        return True, ""
     if getattr(sys, "frozen", False):
-        return False
+        return False, "必要なライブラリが同梱されていません: " + ", ".join(missing)
     try:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "google-genai"])
-        from google import genai  # noqa: F401
-        return True
+        subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
+        importlib.invalidate_caches()
+        return True, ""
+    except Exception as e:
+        return False, f"{', '.join(missing)} をインストールできませんでした。\n" \
+                      f"コマンドで pip install {' '.join(missing)} を実行してください。\n({e})"
+
+
+def show_error_fallback(msg):
+    """Qt が使えないときのエラー表示(ダブルクリック起動では画面がすぐ閉じるため)。"""
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showerror(APP_TITLE, msg)
+        r.destroy()
     except Exception:
-        return False
+        print(msg)
 
 
+if __name__ == "__main__":
+    _ok, _err = ensure_packages()
+    if not _ok:
+        show_error_fallback(_err)
+        sys.exit(1)
+
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
+
+
+# ---------------------------------------------------------------- 保存
 def read_json(path, default):
     try:
         with open(path, encoding="utf-8") as f:
@@ -113,6 +145,13 @@ def load_settings():
     data["works"] = works[:NUM_WORKS]
     if (data.get("model") or "").strip() in RETIRED_MODELS:
         data["model"] = DEFAULT_MODEL
+    if not isinstance(data.get("templates"), list):
+        # 初回: 各作業のタイトルと定型プロンプトを登録済みとして取り込む
+        data["templates"] = []
+        for w in data["works"]:
+            t = (w.get("title") or "").strip()
+            if t and all(x["title"] != t for x in data["templates"]):
+                data["templates"].append({"title": t, "prompt": w.get("prompt", "")})
     return data
 
 
@@ -137,146 +176,293 @@ def call_gemini(api_key, model, text):
     return resp.text or ""
 
 
-def make_text(parent, height, bg="white", font=("Meiryo", 9)):
-    """スクロールバー付き・30ステップの元に戻す付きテキスト欄。"""
-    holder = tk.Frame(parent)
-    text = tk.Text(holder, height=height, wrap="word", font=font, bg=bg,
-                   undo=True, maxundo=UNDO_STEPS, autoseparators=True)
-    sb = tk.Scrollbar(holder, command=text.yview)
-    text.config(yscrollcommand=sb.set)
-    sb.pack(side="right", fill="y")
-    text.pack(side="left", fill="both", expand=True)
-    bind_undo_keys(text)
-    return holder, text
+# ---------------------------------------------------------------- 部品
+class UndoText(QtWidgets.QPlainTextEdit):
+    """30ステップまで Ctrl+Z / Ctrl+Y できるテキスト欄。"""
+
+    def __init__(self, bg=None):
+        super().__init__()
+        self.setUndoRedoEnabled(False)  # Qt 標準の取り消しは段数を制限できないため自前で持つ
+        self._undo = []
+        self._redo = []
+        self._last = ("", 0)
+        self._last_t = 0.0
+        self._force = False
+        self._restoring = False
+        self.textChanged.connect(self._on_changed)
+        if bg:
+            self.setStyleSheet(f"QPlainTextEdit {{ background: {bg}; }}")
+
+    def _on_changed(self):
+        if self._restoring:
+            return
+        text = self.toPlainText()
+        if text == self._last[0]:
+            return
+        now = time.monotonic()
+        if self._force or now - self._last_t > UNDO_GROUP_SEC:
+            self._undo.append(self._last)
+            del self._undo[:-UNDO_STEPS]
+            self._redo.clear()
+        self._force = False
+        self._last = (text, self.textCursor().position())
+        self._last_t = now
+
+    def text(self):
+        return self.toPlainText()
+
+    def set_content(self, text, undoable=True):
+        """内容を置き換える。undoable なら Ctrl+Z で1ステップとして戻せる。"""
+        if not undoable:
+            self._restoring = True
+            self.setPlainText(text)
+            self._restoring = False
+            self._undo.clear()
+            self._redo.clear()
+            self._last = (text, 0)
+            return
+        if text == self.toPlainText():
+            return
+        self._force = True
+        self.setPlainText(text)
+        self._force = False
+        self._last_t = 0.0  # 次の入力は別のステップにする
+
+    def _apply(self, state):
+        text, pos = state
+        self._restoring = True
+        self.setPlainText(text)
+        c = self.textCursor()
+        c.setPosition(min(pos, len(text)))
+        self.setTextCursor(c)
+        self._restoring = False
+        self._last = (text, pos)
+        self._last_t = 0.0
+
+    def _current(self):
+        return (self.toPlainText(), self.textCursor().position())
+
+    def undo_step(self):
+        if self._undo:
+            self._redo.append(self._current())
+            self._apply(self._undo.pop())
+
+    def redo_step(self):
+        if self._redo:
+            self._undo.append(self._current())
+            self._apply(self._redo.pop())
+
+    def keyPressEvent(self, e):
+        ctrl = e.modifiers() & QtCore.Qt.ControlModifier
+        if e.matches(QtGui.QKeySequence.Undo):
+            self.undo_step()
+            return
+        if e.matches(QtGui.QKeySequence.Redo) or (ctrl and e.key() == QtCore.Qt.Key_Y):
+            self.redo_step()
+            return
+        super().keyPressEvent(e)
 
 
-def bind_undo_keys(text):
-    def undo(_e):
-        try:
-            text.edit_undo()
-        except tk.TclError:
-            pass
-        return "break"
+class AnswerText(UndoText):
+    """解答欄。Ctrl+C を検出してコピー済みにする。"""
 
-    def redo(_e):
-        try:
-            text.edit_redo()
-        except tk.TclError:
-            pass
-        return "break"
+    def __init__(self, on_copy):
+        super().__init__(bg="#f5f5f5")
+        self._on_copy = on_copy
 
-    for seq in ("<Control-z>", "<Control-Z>"):
-        text.bind(seq, undo)
-    for seq in ("<Control-y>", "<Control-Y>"):
-        text.bind(seq, redo)
+    def keyPressEvent(self, e):
+        if e.matches(QtGui.QKeySequence.Copy):
+            self._on_copy()
+            return
+        super().keyPressEvent(e)
 
 
-def set_text(text, value, undoable=True):
-    """内容を置き換える。undoable なら Ctrl+Z で1ステップとして戻せる。"""
-    text.config(autoseparators=False)
-    text.edit_separator()
-    text.delete("1.0", "end")
-    text.insert("1.0", value)
-    text.edit_separator()
-    text.config(autoseparators=True)
-    if not undoable:
-        text.edit_reset()
+def label(text, bold=False):
+    w = QtWidgets.QLabel(text)
+    if bold:
+        f = w.font()
+        f.setBold(True)
+        w.setFont(f)
+    return w
 
 
-def get_text(text):
-    return text.get("1.0", "end-1c")
-
-
+# ---------------------------------------------------------------- 作業場所
 class WorkPanel:
-    """1つの作業場所。"""
+    """1つの作業場所。各行(rows)の index 列に部品を置く。"""
 
     def __init__(self, app, rows, index, work):
-        """rows: 画面全体の行(indicator / prompt / extra / answer / nav)のフレーム。
-        各行に作業1〜5が列として並ぶので、境界線は5つ共通の1本になる。"""
         self.app = app
         self.index = index
         self.state = "idle"
         self.view_pos = None      # None=現在の作業、数値=記録の何件目を表示中か
         self.draft = None         # 記録を見ている間、現在の作業内容を退避
+        self.draft_state = "idle"
 
         def cell(row):
-            f = tk.Frame(rows[row], padx=3)
-            f.grid(row=0, column=index, sticky="nsew")
-            return f
+            w = QtWidgets.QWidget()
+            w.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+            lay = QtWidgets.QVBoxLayout(w)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(3)
+            rows[row].layout().addWidget(w, 0, index)
+            return lay
 
         # 一番上: インジケータ
-        c = cell("indicator")
-        self.indicator = tk.Label(c, font=("Meiryo", 11, "bold"), pady=4)
-        self.indicator.pack(fill="x")
-        tk.Label(c, text=f"作業{index + 1}", font=("Meiryo", 9)).pack(fill="x")
+        lay = cell("indicator")
+        self.indicator = QtWidgets.QLabel()
+        self.indicator.setAlignment(QtCore.Qt.AlignCenter)
+        self.indicator.setMinimumHeight(30)
+        lay.addWidget(self.indicator)
+        name = label(f"作業{index + 1}")
+        name.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(name)
 
-        # (1) タイトル + 定型プロンプト
-        c = cell("prompt")
-        tk.Label(c, text="プロンプトタイトル", anchor="w").pack(fill="x")
-        self.title_box = tk.Text(c, height=1, wrap="none", font=("Meiryo", 10, "bold"),
-                                 undo=True, maxundo=UNDO_STEPS)
-        self.title_box.pack(fill="x")
-        self.title_box.bind("<Return>", lambda e: "break")  # 1行に限る
-        bind_undo_keys(self.title_box)
-        tk.Label(c, text="定型プロンプト(編集可)", anchor="w").pack(fill="x", pady=(4, 0))
-        h, self.prompt_box = make_text(c, 3)
-        h.pack(fill="both", expand=True)
+        # (1) タイトル(登録済みから選択)+ 定型プロンプト
+        lay = cell("prompt")
+        lay.addWidget(label("プロンプトタイトル(▼で登録済みから選択)"))
+        trow = QtWidgets.QHBoxLayout()
+        self.title_combo = QtWidgets.QComboBox()
+        self.title_combo.setEditable(True)
+        self.title_combo.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+        self.title_combo.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        f = self.title_combo.font()
+        f.setBold(True)
+        self.title_combo.setFont(f)
+        self.title_combo.activated.connect(self.on_template_selected)
+        trow.addWidget(self.title_combo, 1)
+        b = QtWidgets.QPushButton("登録")
+        b.setToolTip("今のタイトルと定型プロンプトを登録(同じタイトルは上書き)")
+        b.clicked.connect(self.register_template)
+        trow.addWidget(b)
+        b = QtWidgets.QPushButton("削除")
+        b.setToolTip("このタイトルの登録を削除")
+        b.clicked.connect(self.delete_template)
+        trow.addWidget(b)
+        lay.addLayout(trow)
+        lay.addWidget(label("定型プロンプト(編集可)"))
+        self.prompt_box = UndoText()
+        lay.addWidget(self.prompt_box, 1)
 
         # (2) 補足情報 + 生成ボタン
-        c = cell("extra")
-        tk.Label(c, text="補足情報(毎回入力)", anchor="w").pack(fill="x")
-        btns = tk.Frame(c)
-        btns.pack(side="bottom", fill="x", pady=4)
-        self.gen_btn = tk.Button(btns, text="生成", bg="#1976d2", fg="white", command=self.generate)
-        self.gen_btn.pack(side="left", expand=True, fill="x")
-        tk.Button(btns, text="補足クリア", command=self.clear_extra).pack(side="left", padx=(4, 0))
-        h, self.extra_box = make_text(c, 2, bg="#fffde7")
-        h.pack(fill="both", expand=True)
+        lay = cell("extra")
+        lay.addWidget(label("補足情報(毎回入力)"))
+        self.extra_box = UndoText(bg="#fffde7")
+        lay.addWidget(self.extra_box, 1)
+        brow = QtWidgets.QHBoxLayout()
+        self.gen_btn = QtWidgets.QPushButton("生成")
+        self.gen_btn.setStyleSheet("QPushButton { background: #1976d2; color: white; padding: 4px; }"
+                                   "QPushButton:disabled { background: #90a4ae; }")
+        self.gen_btn.clicked.connect(self.generate)
+        brow.addWidget(self.gen_btn, 1)
+        b = QtWidgets.QPushButton("補足クリア")
+        b.clicked.connect(lambda: self.extra_box.set_content(""))
+        brow.addWidget(b)
+        lay.addLayout(brow)
 
         # (3) 解答
-        c = cell("answer")
-        tk.Label(c, text="解答(Ctrl+C でコピー)", anchor="w").pack(fill="x")
-        h, self.answer_box = make_text(c, 3, bg="#f5f5f5")
-        h.pack(fill="both", expand=True)
-        for seq in ("<Control-c>", "<Control-C>"):
-            self.answer_box.bind(seq, self.on_copy)
+        lay = cell("answer")
+        lay.addWidget(label("解答(Ctrl+C でコピー)"))
+        self.answer_box = AnswerText(self.on_copy)
+        lay.addWidget(self.answer_box, 1)
 
         # 一番下: 戻る / 進む
-        nav = cell("nav")
-        tk.Button(nav, text="◀ 戻る", command=self.go_back).pack(side="left", expand=True, fill="x")
-        self.pos_label = tk.Label(nav, width=9)
-        self.pos_label.pack(side="left")
-        tk.Button(nav, text="進む ▶", command=self.go_forward).pack(side="left", expand=True, fill="x")
+        lay = cell("nav")
+        nrow = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("◀ 戻る")
+        b.clicked.connect(self.go_back)
+        nrow.addWidget(b, 1)
+        self.pos_label = QtWidgets.QLabel()
+        self.pos_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.pos_label.setMinimumWidth(60)
+        nrow.addWidget(self.pos_label)
+        b = QtWidgets.QPushButton("進む ▶")
+        b.clicked.connect(self.go_forward)
+        nrow.addWidget(b, 1)
+        lay.addLayout(nrow)
 
-        set_text(self.title_box, work.get("title", ""), undoable=False)
-        set_text(self.prompt_box, work.get("prompt", ""), undoable=False)
+        self.refresh_titles()
+        self.title_combo.setEditText(work.get("title", ""))
+        self.prompt_box.set_content(work.get("prompt", ""), undoable=False)
         self.set_state("idle")
         self.update_pos_label()
 
     # --- 状態 ---
-    def set_state(self, state):
+    def set_state(self, state, text=None):
         self.state = state
-        text, bg, fg = STATES[state]
-        self.indicator.config(text=text, bg=bg, fg=fg)
+        t, bg, fg = STATES[state]
+        self.indicator.setText(text or t)
+        self.indicator.setStyleSheet(
+            f"QLabel {{ background: {bg}; color: {fg}; font-weight: bold; font-size: 11pt; border-radius: 4px; }}")
+
+    def title(self):
+        return self.title_combo.currentText().strip()
 
     def current_fields(self):
         return {
-            "title": get_text(self.title_box).strip(),
-            "prompt": get_text(self.prompt_box),
-            "extra": get_text(self.extra_box),
-            "answer": get_text(self.answer_box),
+            "title": self.title(),
+            "prompt": self.prompt_box.text(),
+            "extra": self.extra_box.text(),
+            "answer": self.answer_box.text(),
         }
 
     def show_fields(self, f):
-        set_text(self.title_box, f.get("title", ""))
-        set_text(self.prompt_box, f.get("prompt", ""))
-        set_text(self.extra_box, f.get("extra", ""))
-        set_text(self.answer_box, f.get("answer", ""))
+        self.title_combo.setEditText(f.get("title", ""))
+        self.prompt_box.set_content(f.get("prompt", ""))
+        self.extra_box.set_content(f.get("extra", ""))
+        self.answer_box.set_content(f.get("answer", ""))
 
     def to_dict(self):
         """設定として保存する現在のタイトルと定型プロンプト(記録表示中は退避した内容)。"""
         f = self.draft if self.view_pos is not None else self.current_fields()
         return {"title": f["title"], "prompt": f["prompt"]}
+
+    # --- 定型プロンプトの登録・選択 ---
+    def refresh_titles(self):
+        text = self.title_combo.currentText()
+        self.title_combo.blockSignals(True)
+        self.title_combo.clear()
+        self.title_combo.addItems([t["title"] for t in self.app.templates()])
+        self.title_combo.setEditText(text)
+        self.title_combo.blockSignals(False)
+
+    def on_template_selected(self, idx):
+        title = self.title_combo.itemText(idx)
+        for t in self.app.templates():
+            if t["title"] == title:
+                self.prompt_box.set_content(t["prompt"])
+                self.title_combo.setEditText(title)
+                break
+
+    def register_template(self):
+        title = self.title()
+        if not title:
+            QtWidgets.QMessageBox.warning(self.app, APP_TITLE, "プロンプトタイトルを入力してください。")
+            return
+        prompt = self.prompt_box.text()
+        temps = self.app.templates()
+        for t in temps:
+            if t["title"] == title:
+                if t["prompt"] != prompt and QtWidgets.QMessageBox.question(
+                        self.app, APP_TITLE, f"「{title}」は登録済みです。上書きしますか?") \
+                        != QtWidgets.QMessageBox.Yes:
+                    return
+                t["prompt"] = prompt
+                break
+        else:
+            temps.append({"title": title, "prompt": prompt})
+        self.app.templates_changed()
+
+    def delete_template(self):
+        title = self.title()
+        temps = self.app.templates()
+        if not any(t["title"] == title for t in temps):
+            QtWidgets.QMessageBox.information(self.app, APP_TITLE, f"「{title}」は登録されていません。")
+            return
+        if QtWidgets.QMessageBox.question(self.app, APP_TITLE, f"登録「{title}」を削除しますか?\n"
+                                          "(入力欄の内容はそのまま残ります)") != QtWidgets.QMessageBox.Yes:
+            return
+        temps[:] = [t for t in temps if t["title"] != title]
+        self.app.templates_changed()
 
     # --- 記録の閲覧 ---
     def records(self):
@@ -284,7 +470,7 @@ class WorkPanel:
 
     def update_pos_label(self):
         n = len(self.records())
-        self.pos_label.config(text="最新" if self.view_pos is None else f"{self.view_pos + 1}/{n}")
+        self.pos_label.setText("最新" if self.view_pos is None else f"{self.view_pos + 1}/{n}")
 
     def go_back(self):
         recs = self.records()
@@ -316,37 +502,30 @@ class WorkPanel:
 
     def show_record(self, rec):
         self.show_fields(rec)
-        self.set_state("history")
-        self.update_pos_label()
-        self.indicator.config(text=f"● 記録を表示中 {rec.get('time', '')}")
-
-    def leave_history_view(self):
-        """記録を表示したまま操作したら、その内容を現在の作業として扱う。"""
-        self.view_pos = None
-        self.draft = None
+        self.set_state("history", f"● 記録を表示中 {rec.get('time', '')}")
         self.update_pos_label()
 
-    # --- 操作 ---
-    def clear_extra(self):
-        set_text(self.extra_box, "")
-
+    # --- 生成 ---
     def generate(self):
         if self.state == "generating":
             return
         api_key = self.app.api_key()
         if not api_key:
-            messagebox.showwarning(APP_TITLE, "APIキーを画面上部に入力してください。")
+            QtWidgets.QMessageBox.warning(self.app, APP_TITLE, "APIキーを画面上部に入力してください。")
             return
         f = self.current_fields()
         text = build_request(f["prompt"], f["extra"])
         if not text:
-            messagebox.showwarning(APP_TITLE, "プロンプトか補足情報を入力してください。")
+            QtWidgets.QMessageBox.warning(self.app, APP_TITLE, "プロンプトか補足情報を入力してください。")
             return
-        self.leave_history_view()
+        # 記録を表示したまま生成したら、その内容を現在の作業として扱う
+        self.view_pos = None
+        self.draft = None
+        self.update_pos_label()
         self.app.save()
         model = self.app.model()
         self.set_state("generating")
-        self.gen_btn.config(state="disabled")
+        self.gen_btn.setEnabled(False)
         threading.Thread(target=self._worker, args=(api_key, model, text, f), daemon=True).start()
 
     def _worker(self, api_key, model, text, fields):
@@ -354,16 +533,16 @@ class WorkPanel:
             result, ok = call_gemini(api_key, model, text), True
         except Exception as e:  # 通信エラー・キー誤りなど
             result, ok = f"エラー: {e}", False
-        # tkinter は別スレッドから触れないため、結果はキュー経由でメインスレッドへ渡す
+        # 画面は別スレッドから触れないため、結果はキュー経由でメインスレッドへ渡す
         self.app.results.put((self, result, ok, model, fields))
 
-    def _finish(self, result, ok, model, fields):
+    def finish(self, result, ok, model, fields):
         if self.view_pos is not None:  # 生成中に記録を開いた場合は現在の作業へ戻す
             self.view_pos = None
             self.show_fields(self.draft)
             self.draft = None
-        set_text(self.answer_box, result)
-        self.gen_btn.config(state="normal")
+        self.answer_box.set_content(result)
+        self.gen_btn.setEnabled(True)
         self.set_state("done" if ok else "error")
         if ok:
             self.app.add_history({
@@ -377,107 +556,132 @@ class WorkPanel:
             })
         self.update_pos_label()
 
-    def on_copy(self, _event):
+    def on_copy(self):
         """解答欄の Ctrl+C。選択があればその部分、無ければ解答全体をコピー。"""
-        box = self.answer_box
-        if box.tag_ranges("sel"):
-            text = box.get("sel.first", "sel.last")
-        else:
-            text = get_text(box)
+        cur = self.answer_box.textCursor()
+        text = cur.selectedText().replace(" ", "\n") if cur.hasSelection() else self.answer_box.text()
         if not text.strip():
-            return "break"
-        root = self.app.root
-        root.clipboard_clear()
-        root.clipboard_append(text)
+            return
+        QtWidgets.QApplication.clipboard().setText(text)
         if self.view_pos is None:
             self.set_state("copied")
         else:
-            self.indicator.config(text="● コピー済み(記録)", bg=STATES["copied"][1], fg=STATES["copied"][2])
-        return "break"
+            self.set_state("copied", "● コピー済み(記録)")
+            self.state = "history"
 
 
-class App:
+# ---------------------------------------------------------------- 画面全体
+class App(QtWidgets.QMainWindow):
     def __init__(self):
+        super().__init__()
         self.settings = load_settings()
         self.history = load_history()
         self.results = queue.Queue()
-        self.layout = read_json(layout_path(), {})
-        if not isinstance(self.layout, dict):
-            self.layout = {}
+        self.layout_data = read_json(layout_path(), {})
+        if not isinstance(self.layout_data, dict):
+            self.layout_data = {}
 
-        self.root = tk.Tk()
-        self.root.title(APP_TITLE)
-        self.root.geometry(self.layout.get("geometry") or "1500x850")
+        self.setWindowTitle(APP_TITLE)
+        self.resize(1500, 850)
+        central = QtWidgets.QWidget()
+        self.setCentralWidget(central)
+        vbox = QtWidgets.QVBoxLayout(central)
+        vbox.setContentsMargins(6, 6, 6, 6)
+        vbox.setSpacing(4)
 
-        top = tk.Frame(self.root, padx=6, pady=4)
-        top.pack(fill="x")
-        tk.Label(top, text="Gemini APIキー:").pack(side="left")
-        self.key_var = tk.StringVar(value=self.settings.get("api_key") or os.environ.get("GEMINI_API_KEY", ""))
-        tk.Entry(top, textvariable=self.key_var, show="*", width=45).pack(side="left", padx=4)
-        tk.Label(top, text="モデル:").pack(side="left", padx=(12, 0))
-        self.model_var = tk.StringVar(value=self.settings.get("model") or DEFAULT_MODEL)
-        tk.Entry(top, textvariable=self.model_var, width=24).pack(side="left", padx=4)
-        tk.Button(top, text="設定を保存", command=self.save).pack(side="left", padx=12)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(label("Gemini APIキー:"))
+        self.key_edit = QtWidgets.QLineEdit(self.settings.get("api_key") or os.environ.get("GEMINI_API_KEY", ""))
+        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.key_edit.setMinimumWidth(320)
+        top.addWidget(self.key_edit)
+        top.addSpacing(12)
+        top.addWidget(label("モデル:"))
+        self.model_edit = QtWidgets.QLineEdit(self.settings.get("model") or DEFAULT_MODEL)
+        self.model_edit.setMinimumWidth(180)
+        top.addWidget(self.model_edit)
+        b = QtWidgets.QPushButton("設定を保存")
+        b.clicked.connect(self.save)
+        top.addSpacing(12)
+        top.addWidget(b)
+        top.addStretch(1)
+        vbox.addLayout(top)
 
-        # 画面全体: インジケータ行 / [定型プロンプト行 | 補足情報行 | 解答行](境界ドラッグ可)/ 戻る進む行
+        # 行: インジケータ / [定型プロンプト | 補足情報 | 解答](境界線ドラッグ可)/ 戻る進む
         # 境界線は画面幅いっぱいの1本ずつで、作業1〜5に共通(値は1つ)。
-        def row_frame(parent):
-            f = tk.Frame(parent)
+        def row_widget():
+            w = QtWidgets.QWidget()
+            g = QtWidgets.QGridLayout(w)
+            g.setContentsMargins(0, 2, 0, 2)
+            g.setHorizontalSpacing(8)
             for i in range(NUM_WORKS):
-                f.columnconfigure(i, weight=1, uniform="w")
-            f.rowconfigure(0, weight=1)
-            return f
+                g.setColumnStretch(i, 1)
+            return w
 
-        rows = {"indicator": row_frame(self.root)}
-        rows["indicator"].pack(fill="x", padx=4)
-        rows["nav"] = row_frame(self.root)
-        rows["nav"].pack(side="bottom", fill="x", padx=4, pady=4)
-        self.paned = tk.PanedWindow(self.root, orient="vertical", sashwidth=8, sashrelief="raised",
-                                    bd=0, opaqueresize=True)
-        self.paned.pack(fill="both", expand=True, padx=4)
+        rows = {name: row_widget() for name in ("indicator", "prompt", "extra", "answer", "nav")}
+        vbox.addWidget(rows["indicator"])
+        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(8)
+        self.splitter.setStyleSheet("QSplitter::handle { background: #b0bec5; }"
+                                    "QSplitter::handle:hover { background: #78909c; }")
         for name in ("prompt", "extra", "answer"):
-            rows[name] = row_frame(self.paned)
-            self.paned.add(rows[name], minsize=60, stretch="always")
+            self.splitter.addWidget(rows[name])
+        vbox.addWidget(self.splitter, 1)
+        vbox.addWidget(rows["nav"])
 
-        self.panels = [WorkPanel(self, rows, i, self.settings["works"][i]) for i in range(NUM_WORKS)]
+        self.panels = []
+        for i in range(NUM_WORKS):
+            self.panels.append(WorkPanel(self, rows, i, self.settings["works"][i]))
 
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        # 画面が表示されて大きさが決まってから境界を復元する
-        self.root.after(200, self.restore_layout)
-        self._poll_id = self.root.after(100, self.poll_results)
+        self.restore_layout()
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.poll_results)
+        self.timer.start(100)
 
-    def poll_results(self):
-        while True:
-            try:
-                panel, *args = self.results.get_nowait()
-            except queue.Empty:
-                break
-            panel._finish(*args)
-        self._poll_id = self.root.after(100, self.poll_results)
-
+    # --- 配置(PCごと) ---
     def restore_layout(self):
-        self.root.update_idletasks()
-        ys = self.layout.get("sash")
-        if not ys and self.layout.get("sashes"):  # Ver 1.1.0 の形式(作業ごと)
-            ys = self.layout["sashes"][0]
-        try:
-            for i, y in enumerate((ys or [])[:2]):
-                self.paned.sash_place(i, 0, int(y))
-        except (tk.TclError, TypeError, ValueError):
-            pass
+        geo = self.layout_data.get("geometry")
+        if isinstance(geo, str) and "x" not in geo:  # Ver 1.x の "1500x850+0+0" 形式は使わない
+            try:
+                self.restoreGeometry(QtCore.QByteArray.fromHex(geo.encode()))
+            except Exception:
+                pass
 
-    def sash_positions(self):
-        return [self.paned.sash_coord(i)[1] for i in range(2)]
+    def restore_splitter(self):
+        """ウインドウが表示されて大きさが決まってから境界線の位置を戻す。"""
+        sizes = self.layout_data.get("splitter")
+        if isinstance(sizes, list) and len(sizes) == 3 and all(isinstance(v, int) and v > 0 for v in sizes):
+            self.splitter.setSizes(sizes)
+        else:
+            self.splitter.setSizes([300, 250, 300])
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, "_splitter_restored", False):
+            self._splitter_restored = True
+            QtCore.QTimer.singleShot(0, self.restore_splitter)
+
+    def save_layout(self):
+        write_json(layout_path(), {
+            "geometry": bytes(self.saveGeometry().toHex()).decode(),
+            "splitter": self.splitter.sizes(),
+        })
+
+    # --- 設定 ---
     def api_key(self):
-        return self.key_var.get().strip()
+        return self.key_edit.text().strip()
 
     def model(self):
-        return self.model_var.get().strip() or DEFAULT_MODEL
+        return self.model_edit.text().strip() or DEFAULT_MODEL
 
-    def add_history(self, rec):
-        self.history.append(rec)
-        write_json(HISTORY_PATH, self.history)
+    def templates(self):
+        return self.settings["templates"]
+
+    def templates_changed(self):
+        self.save()
+        for p in self.panels:
+            p.refresh_titles()
 
     def save(self):
         self.settings["api_key"] = self.api_key()
@@ -485,32 +689,31 @@ class App:
         self.settings["works"] = [p.to_dict() for p in self.panels]
         write_json(SETTINGS_PATH, self.settings)
 
-    def save_layout(self):
-        try:
-            self.layout = {
-                "geometry": self.root.geometry(),
-                "sash": self.sash_positions(),
-            }
-            write_json(layout_path(), self.layout)
-        except tk.TclError:
-            pass
+    def add_history(self, rec):
+        self.history.append(rec)
+        write_json(HISTORY_PATH, self.history)
 
-    def on_close(self):
+    def poll_results(self):
+        while True:
+            try:
+                panel, *args = self.results.get_nowait()
+            except queue.Empty:
+                break
+            panel.finish(*args)
+
+    def closeEvent(self, e):
         self.save()
         self.save_layout()
-        self.root.after_cancel(self._poll_id)
-        self.root.destroy()
-
-    def run(self):
-        self.root.mainloop()
+        e.accept()
 
 
 def main():
-    if not ensure_genai():
-        messagebox.showerror(APP_TITLE, "google-genai をインストールできませんでした。\n"
-                             "コマンドで pip install google-genai を実行してください。")
-        return
-    App().run()
+    qapp = QtWidgets.QApplication(sys.argv)
+    if sys.platform == "win32":
+        qapp.setFont(QtGui.QFont("Meiryo UI", 10))
+    win = App()
+    win.show()
+    sys.exit(qapp.exec())
 
 
 if __name__ == "__main__":
@@ -518,7 +721,7 @@ if __name__ == "__main__":
         main()
     except Exception as e:
         try:
-            messagebox.showerror(APP_TITLE, f"予期しないエラー:\n{e}")
+            QtWidgets.QMessageBox.critical(None, APP_TITLE, f"予期しないエラー:\n{e}")
         except Exception:
-            print(e)
+            show_error_fallback(f"予期しないエラー:\n{e}")
         raise
