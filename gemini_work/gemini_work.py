@@ -11,7 +11,8 @@ Gemini 連続ワーク作成アプリ
   ・生成ボタン: 「定型プロンプト + 補足情報」を Gemini に送り、解答を一番下に表示
   ・解答(Ctrl+C でコピー → 「コピー済み」。選択なしなら解答全体をコピー)
   ・戻る / 進む: 過去の指示と生成結果を表示
-3つの欄の境界はドラッグで変更でき(作業1〜5すべて同時に動く)、PCごとに記録して次回起動時に復元する。
+3つの欄の境界線は画面幅いっぱいの1本で作業1〜5に共通。ドラッグすると5つ全部が同時に変わる。
+位置はPCごとに記録して次回起動時に復元する。
 各テキスト欄は Ctrl+Z / Ctrl+Y で30ステップまで元に戻す・やり直しができる。
 
 必要なもの: Python 3.9以上(tkinter同梱の通常版)。google-genai は起動時に自動インストール。
@@ -35,7 +36,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 APP_TITLE = f"Gemini 連続ワーク作成 Ver {VERSION}"
 NUM_WORKS = 5
 UNDO_STEPS = 30
@@ -189,70 +190,63 @@ def get_text(text):
 class WorkPanel:
     """1つの作業場所。"""
 
-    def __init__(self, app, parent, index, work):
+    def __init__(self, app, rows, index, work):
+        """rows: 画面全体の行(indicator / prompt / extra / answer / nav)のフレーム。
+        各行に作業1〜5が列として並ぶので、境界線は5つ共通の1本になる。"""
         self.app = app
         self.index = index
         self.state = "idle"
         self.view_pos = None      # None=現在の作業、数値=記録の何件目を表示中か
         self.draft = None         # 記録を見ている間、現在の作業内容を退避
-        frame = tk.Frame(parent, bd=1, relief="groove", padx=4, pady=4)
-        self.frame = frame
+
+        def cell(row):
+            f = tk.Frame(rows[row], padx=3)
+            f.grid(row=0, column=index, sticky="nsew")
+            return f
 
         # 一番上: インジケータ
-        self.indicator = tk.Label(frame, font=("Meiryo", 11, "bold"), pady=4)
+        c = cell("indicator")
+        self.indicator = tk.Label(c, font=("Meiryo", 11, "bold"), pady=4)
         self.indicator.pack(fill="x")
-        tk.Label(frame, text=f"作業{index + 1}", font=("Meiryo", 9)).pack(fill="x")
-
-        # 一番下: 戻る / 進む
-        nav = tk.Frame(frame)
-        nav.pack(side="bottom", fill="x", pady=(4, 0))
-        tk.Button(nav, text="◀ 戻る", command=self.go_back).pack(side="left", expand=True, fill="x")
-        self.pos_label = tk.Label(nav, width=9)
-        self.pos_label.pack(side="left")
-        tk.Button(nav, text="進む ▶", command=self.go_forward).pack(side="left", expand=True, fill="x")
-
-        # 3つの欄(境界はドラッグで変更可)
-        self.paned = tk.PanedWindow(frame, orient="vertical", sashwidth=7, sashrelief="raised",
-                                    showhandle=False, bd=0)
-        self.paned.pack(fill="both", expand=True, pady=(4, 0))
-        # 境界をドラッグしたら作業1〜5すべてを同じ位置にそろえる
-        # (ウィジェットのバインドは標準の移動処理より先に走るため after_idle で後から合わせる)
-        for seq in ("<B1-Motion>", "<ButtonRelease-1>"):
-            self.paned.bind(seq, lambda e: app.root.after_idle(app.sync_sashes, self), add="+")
+        tk.Label(c, text=f"作業{index + 1}", font=("Meiryo", 9)).pack(fill="x")
 
         # (1) タイトル + 定型プロンプト
-        p1 = tk.Frame(self.paned)
-        tk.Label(p1, text="プロンプトタイトル", anchor="w").pack(fill="x")
-        self.title_box = tk.Text(p1, height=1, wrap="none", font=("Meiryo", 10, "bold"),
+        c = cell("prompt")
+        tk.Label(c, text="プロンプトタイトル", anchor="w").pack(fill="x")
+        self.title_box = tk.Text(c, height=1, wrap="none", font=("Meiryo", 10, "bold"),
                                  undo=True, maxundo=UNDO_STEPS)
         self.title_box.pack(fill="x")
         self.title_box.bind("<Return>", lambda e: "break")  # 1行に限る
         bind_undo_keys(self.title_box)
-        tk.Label(p1, text="定型プロンプト(編集可)", anchor="w").pack(fill="x", pady=(4, 0))
-        h, self.prompt_box = make_text(p1, 6)
+        tk.Label(c, text="定型プロンプト(編集可)", anchor="w").pack(fill="x", pady=(4, 0))
+        h, self.prompt_box = make_text(c, 3)
         h.pack(fill="both", expand=True)
-        self.paned.add(p1, minsize=60, stretch="always")
 
         # (2) 補足情報 + 生成ボタン
-        p2 = tk.Frame(self.paned)
-        tk.Label(p2, text="補足情報(毎回入力)", anchor="w").pack(fill="x")
-        btns = tk.Frame(p2)
+        c = cell("extra")
+        tk.Label(c, text="補足情報(毎回入力)", anchor="w").pack(fill="x")
+        btns = tk.Frame(c)
         btns.pack(side="bottom", fill="x", pady=4)
         self.gen_btn = tk.Button(btns, text="生成", bg="#1976d2", fg="white", command=self.generate)
         self.gen_btn.pack(side="left", expand=True, fill="x")
         tk.Button(btns, text="補足クリア", command=self.clear_extra).pack(side="left", padx=(4, 0))
-        h, self.extra_box = make_text(p2, 4, bg="#fffde7")
+        h, self.extra_box = make_text(c, 2, bg="#fffde7")
         h.pack(fill="both", expand=True)
-        self.paned.add(p2, minsize=60, stretch="always")
 
         # (3) 解答
-        p3 = tk.Frame(self.paned)
-        tk.Label(p3, text="解答(Ctrl+C でコピー)", anchor="w").pack(fill="x")
-        h, self.answer_box = make_text(p3, 10, bg="#f5f5f5")
+        c = cell("answer")
+        tk.Label(c, text="解答(Ctrl+C でコピー)", anchor="w").pack(fill="x")
+        h, self.answer_box = make_text(c, 3, bg="#f5f5f5")
         h.pack(fill="both", expand=True)
         for seq in ("<Control-c>", "<Control-C>"):
             self.answer_box.bind(seq, self.on_copy)
-        self.paned.add(p3, minsize=60, stretch="always")
+
+        # 一番下: 戻る / 進む
+        nav = cell("nav")
+        tk.Button(nav, text="◀ 戻る", command=self.go_back).pack(side="left", expand=True, fill="x")
+        self.pos_label = tk.Label(nav, width=9)
+        self.pos_label.pack(side="left")
+        tk.Button(nav, text="進む ▶", command=self.go_forward).pack(side="left", expand=True, fill="x")
 
         set_text(self.title_box, work.get("title", ""), undoable=False)
         set_text(self.prompt_box, work.get("prompt", ""), undoable=False)
@@ -401,17 +395,6 @@ class WorkPanel:
             self.indicator.config(text="● コピー済み(記録)", bg=STATES["copied"][1], fg=STATES["copied"][2])
         return "break"
 
-    # --- 境界の位置 ---
-    def sash_positions(self):
-        return [self.paned.sash_coord(i)[1] for i in range(2)]
-
-    def restore_sashes(self, ys):
-        try:
-            for i, y in enumerate(ys[:2]):
-                self.paned.sash_place(i, 0, int(y))
-        except (tk.TclError, TypeError, ValueError):
-            pass
-
 
 class App:
     def __init__(self):
@@ -436,15 +419,27 @@ class App:
         tk.Entry(top, textvariable=self.model_var, width=24).pack(side="left", padx=4)
         tk.Button(top, text="設定を保存", command=self.save).pack(side="left", padx=12)
 
-        body = tk.Frame(self.root, padx=4, pady=4)
-        body.pack(fill="both", expand=True)
-        self.panels = []
-        for i in range(NUM_WORKS):
-            body.columnconfigure(i, weight=1, uniform="w")
-            p = WorkPanel(self, body, i, self.settings["works"][i])
-            p.frame.grid(row=0, column=i, sticky="nsew", padx=2)
-            self.panels.append(p)
-        body.rowconfigure(0, weight=1)
+        # 画面全体: インジケータ行 / [定型プロンプト行 | 補足情報行 | 解答行](境界ドラッグ可)/ 戻る進む行
+        # 境界線は画面幅いっぱいの1本ずつで、作業1〜5に共通(値は1つ)。
+        def row_frame(parent):
+            f = tk.Frame(parent)
+            for i in range(NUM_WORKS):
+                f.columnconfigure(i, weight=1, uniform="w")
+            f.rowconfigure(0, weight=1)
+            return f
+
+        rows = {"indicator": row_frame(self.root)}
+        rows["indicator"].pack(fill="x", padx=4)
+        rows["nav"] = row_frame(self.root)
+        rows["nav"].pack(side="bottom", fill="x", padx=4, pady=4)
+        self.paned = tk.PanedWindow(self.root, orient="vertical", sashwidth=8, sashrelief="raised",
+                                    bd=0, opaqueresize=True)
+        self.paned.pack(fill="both", expand=True, padx=4)
+        for name in ("prompt", "extra", "answer"):
+            rows[name] = row_frame(self.paned)
+            self.paned.add(rows[name], minsize=60, stretch="always")
+
+        self.panels = [WorkPanel(self, rows, i, self.settings["works"][i]) for i in range(NUM_WORKS)]
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         # 画面が表示されて大きさが決まってから境界を復元する
@@ -465,19 +460,14 @@ class App:
         ys = self.layout.get("sash")
         if not ys and self.layout.get("sashes"):  # Ver 1.1.0 の形式(作業ごと)
             ys = self.layout["sashes"][0]
-        if ys:
-            for p in self.panels:
-                p.restore_sashes(ys)
-
-    def sync_sashes(self, source):
-        """source の境界位置を他の作業場所にも反映する。"""
         try:
-            ys = source.sash_positions()
-        except tk.TclError:
-            return
-        for p in self.panels:
-            if p is not source and p.sash_positions() != ys:
-                p.restore_sashes(ys)
+            for i, y in enumerate((ys or [])[:2]):
+                self.paned.sash_place(i, 0, int(y))
+        except (tk.TclError, TypeError, ValueError):
+            pass
+
+    def sash_positions(self):
+        return [self.paned.sash_coord(i)[1] for i in range(2)]
 
     def api_key(self):
         return self.key_var.get().strip()
@@ -499,7 +489,7 @@ class App:
         try:
             self.layout = {
                 "geometry": self.root.geometry(),
-                "sash": self.panels[0].sash_positions(),
+                "sash": self.sash_positions(),
             }
             write_json(layout_path(), self.layout)
         except tk.TclError:
