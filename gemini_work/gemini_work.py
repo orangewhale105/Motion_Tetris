@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 APP_TITLE = f"Gemini 連続ワーク作成 Ver {VERSION}"
 NUM_WORKS = 5
 UNDO_STEPS = 30
@@ -191,7 +191,7 @@ class UndoText(QtWidgets.QPlainTextEdit):
         self._restoring = False
         self.textChanged.connect(self._on_changed)
         if bg:
-            self.setStyleSheet(f"QPlainTextEdit {{ background: {bg}; }}")
+            self.setStyleSheet(f"QPlainTextEdit {{ background: {bg}; color: #000000; }}")
 
     def _on_changed(self):
         if self._restoring:
@@ -709,6 +709,14 @@ class App(QtWidgets.QMainWindow):
 
 def main():
     qapp = QtWidgets.QApplication(sys.argv)
+    # Windows のダークモードでは文字が白になり、明るい背景の欄で入力した文字が見えなくなるため、
+    # OS の配色に関係なく明るい配色に固定する
+    try:
+        qapp.styleHints().setColorScheme(QtCore.Qt.ColorScheme.Light)  # Qt 6.8 以降
+    except AttributeError:
+        pass
+    qapp.setStyle("Fusion")
+    qapp.setPalette(qapp.style().standardPalette())
     if sys.platform == "win32":
         qapp.setFont(QtGui.QFont("Meiryo UI", 10))
     win = App()
