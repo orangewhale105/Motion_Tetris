@@ -24,10 +24,12 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 APP_TITLE = f"Gemini 連続ワーク作成 Ver {VERSION}"
 NUM_WORKS = 5
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# 新規ユーザーには提供終了したモデル。保存済み設定にあれば DEFAULT_MODEL に置き換える
+RETIRED_MODELS = {"gemini-2.5-flash"}
 SETTINGS_PATH = os.path.join(
     os.path.dirname(os.path.abspath(sys.argv[0] if getattr(sys, "frozen", False) else __file__)),
     "gemini_work_settings.json",
@@ -71,6 +73,8 @@ def load_settings():
     while len(works) < NUM_WORKS:
         works.append({"title": f"作業{len(works) + 1}", "prompt": ""})
     data["works"] = works[:NUM_WORKS]
+    if (data.get("model") or "").strip() in RETIRED_MODELS:
+        data["model"] = DEFAULT_MODEL
     return data
 
 
