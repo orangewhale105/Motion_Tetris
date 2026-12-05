@@ -11,7 +11,7 @@ Gemini 連続ワーク作成アプリ
   ・生成ボタン: 「定型プロンプト + 補足情報」を Gemini に送り、解答を一番下に表示
   ・解答(Ctrl+C でコピー → 「コピー済み」。選択なしなら解答全体をコピー)
   ・戻る / 進む: 過去の指示と生成結果を表示
-3つの欄の境界はドラッグで変更でき、PCごとに記録して次回起動時に復元する。
+3つの欄の境界はドラッグで変更でき(作業1〜5すべて同時に動く)、PCごとに記録して次回起動時に復元する。
 各テキスト欄は Ctrl+Z / Ctrl+Y で30ステップまで元に戻す・やり直しができる。
 
 必要なもの: Python 3.9以上(tkinter同梱の通常版)。google-genai は起動時に自動インストール。
@@ -35,7 +35,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 APP_TITLE = f"Gemini 連続ワーク作成 Ver {VERSION}"
 NUM_WORKS = 5
 UNDO_STEPS = 30
@@ -215,6 +215,10 @@ class WorkPanel:
         self.paned = tk.PanedWindow(frame, orient="vertical", sashwidth=7, sashrelief="raised",
                                     showhandle=False, bd=0)
         self.paned.pack(fill="both", expand=True, pady=(4, 0))
+        # 境界をドラッグしたら作業1〜5すべてを同じ位置にそろえる
+        # (ウィジェットのバインドは標準の移動処理より先に走るため after_idle で後から合わせる)
+        for seq in ("<B1-Motion>", "<ButtonRelease-1>"):
+            self.paned.bind(seq, lambda e: app.root.after_idle(app.sync_sashes, self), add="+")
 
         # (1) タイトル + 定型プロンプト
         p1 = tk.Frame(self.paned)
@@ -458,10 +462,22 @@ class App:
 
     def restore_layout(self):
         self.root.update_idletasks()
-        sashes = self.layout.get("sashes") or []
-        for i, p in enumerate(self.panels):
-            if i < len(sashes):
-                p.restore_sashes(sashes[i])
+        ys = self.layout.get("sash")
+        if not ys and self.layout.get("sashes"):  # Ver 1.1.0 の形式(作業ごと)
+            ys = self.layout["sashes"][0]
+        if ys:
+            for p in self.panels:
+                p.restore_sashes(ys)
+
+    def sync_sashes(self, source):
+        """source の境界位置を他の作業場所にも反映する。"""
+        try:
+            ys = source.sash_positions()
+        except tk.TclError:
+            return
+        for p in self.panels:
+            if p is not source and p.sash_positions() != ys:
+                p.restore_sashes(ys)
 
     def api_key(self):
         return self.key_var.get().strip()
@@ -483,7 +499,7 @@ class App:
         try:
             self.layout = {
                 "geometry": self.root.geometry(),
-                "sashes": [p.sash_positions() for p in self.panels],
+                "sash": self.panels[0].sash_positions(),
             }
             write_json(layout_path(), self.layout)
         except tk.TclError:
