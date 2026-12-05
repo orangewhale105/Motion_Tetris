@@ -7,3 +7,7 @@ __pycache__/
 *.pyc
 # MediaPipeモデル(build_exe_v3.bat が自動ダウンロードする。URLは hand_tetris.py 冒頭を参照)
 *.task
+
+# Gemini 連続ワーク作成: APIキー・記録(公開しない)
+gemini_work_settings.json
+gemini_work_history.json
