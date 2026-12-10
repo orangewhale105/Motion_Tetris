@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.7.1"
+VERSION = "7.8.0"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -90,19 +90,16 @@ PLANT_MAX = 50
 ECO = 24.0 / 36.0             # 40分で1日にしたとき、食べる・育つ速さを実時間あたり Ver 6 と同じにする係数
 PLANT_GROWTH = 0.00035 * ECO  # 水草のロジスティック成長率(1/秒)
 PLANT_MIN = 0.08              # 食べ尽くされても根が残る量
-PLANT_EDIBLE = 0.55           # これより小さい株は食べない(半分の大きさから広がれるので、藻場が再生できる)
 MEADOW_MAX = 12               # ひとつの藻場の株の数の上限(海じゅうが1つの藻場にならないように)
 PLANT_BASE = 0.00003 * ECO     # 根からの再生(1/秒)
 CALM = 0.4                   # おなかの減り方(Ver 7.3 で約4割に。食事はたまに、のんびり)
 PLANT_NIBBLE = 0.11           # ひとくちで食べる量(水草の絵の1段ぶん。1ドットずつ、のんびり)
 NIBBLE_FLOOR = 0.25           # ここまでしか食べない(根と葉が残り、すぐまた育つ)
-PLANT_BITE = 0.12             # ひとくち(小さくして、少しずつ減るのが見えるように)
 EAT_TIME = 2.0                # ひとくちにかかる時間(もぐもぐ)
 PLANT_SCARS = 3              # 根元まで食べられるのがこの回数続くと枯れる(食べ過ぎで藻場が消える)
 PLANT_HEAL = 20 * 60         # これだけ食べられなければ、傷が1つ治る
 SPROUT_GAP = (2 * 3600, 4 * 3600)  # ひとりでに芽が出る間隔(カメの時間)。食べられなければ育って新しい藻場になる
 PLANT_SPREAD = 1 / 60.0        # 茂った水草がすぐ隣に広がる確率(1/秒)→ 群生する
-JELLY_INTERVAL = 180.0
 CORAL_WARM_DAYS = 1.5         # カメがクリーニングに来ないまま、これだけたつと白化が始まる(カメの日)
 ROCK_DRIFT = 0.15            # 岩場の移動(カメの1時間あたりの点。ぶつかって向きを変えるので、実際は海藻の約1/30〜1/50)
 CORAL_SHIFT = 0.007            # サンゴが育ったり崩れたりしたとき中心が動く割合(海藻の約1/10の速さ)
@@ -120,7 +117,6 @@ JELLY_GROW = 0.12             # クラゲがふえる割合(カメの1時間あ�
 JELLY_K = 14                  # 海が養えるクラゲの数
 JELLY_DIE = 0.01              # 自然に死ぬ確率(カメの1時間あたり)
 JELLY_START = 6
-JELLY_MAX = 5
 JELLY_DROP_MAX = 12
 JELLY_ENERGY = 0.40
 
@@ -139,6 +135,13 @@ VISITORS = {
     "manta": {"gap": (12 * 60, 18 * 60), "stay": 110, "zone": "sea", "friendly": True,
               "when": {_D: 0.4, _SS: 0.8, _DK: 1.0, _N: 1.0, _DW: 0.6}},     # 夕方〜夜にプランクトンを食べに
     "coconut": {"gap": (60, 120), "stay": 45, "zone": "beach", "when": {_N: 1.0, _DK: 0.4}},
+    # 癒しの生き物(Ver 7.8)
+    "whaleshark": {"gap": (40 * 60, 80 * 60), "stay": 180, "zone": "sea", "friendly": True,
+                   "when": {_D: 1.0, _SR: 0.5, _SS: 0.5}},                     # ゆったり泳ぐジンベエザメ
+    "seahorse": {"gap": (15 * 60, 30 * 60), "stay": 240, "zone": "weed", "max": 2,
+                 "when": {_D: 1.0, _SR: 0.8, _SS: 0.8, _DK: 0.5}},           # 海藻にしっぽを巻くタツノオトシゴ
+    "butterfly": {"gap": (8 * 60, 16 * 60), "stay": 70, "zone": "beach", "max": 2,
+                  "when": {_D: 1.0, _SR: 0.6, _SS: 0.6}},                    # 砂浜をひらひら
     "hermit": {"gap": (40, 80), "stay": 45, "zone": "beach", "night_max": 3,
                "when": {_N: 1.0, _DK: 0.8, _DW: 0.8, _D: 0.25, _SR: 0.4, _SS: 0.4}},
     # 夜行性の生き物
@@ -154,10 +157,10 @@ VISITORS = {
 SHARK_WHEN = {_N: 1.0, _DK: 1.0, _SS: 0.8, _DW: 0.8, _SR: 0.5, _D: 0.35}    # サメは夕方〜夜に多い
 VIS_NAMES = {"dolphin": "dolphin", "manta": "manta ray", "coconut": "coconut crab", "hermit": "hermit crab",
              "ghost": "ghost crab", "octopus": "octopus", "comb": "comb jelly", "moray": "moray eel",
-             "squid": "squid", "bird": "frigatebird"}
+             "squid": "squid", "bird": "frigatebird", "whaleshark": "whale shark", "seahorse": "seahorse",
+             "butterfly": "butterfly"}
 SHARK_KINDS = ("Tiger shark", "Bull shark", "Blacktip reef shark", "Hammerhead")
 LUCKY_RATE = 0.06             # 運のよい個体の割合(実時間で 10〜30 日生きる)
-IMMIGRANT_GAP = (45 * 60, 90 * 60)   # (旧版の互換用。今は IMMIGRANT_RATE を使う)
 IMMIGRANT_RATE = 1.0          # 外来ガメが来る頻度: カメの1日あたり 1/(今いる数+1) 回
 FOOD_TO_BREED = 1.0           # 1匹あたりの食べられる海藻がこれより少ないと、恋をしない(増えすぎを防ぐ)
 POP_TARGET = 8                # ふだんのカメの数(ホメオスタシス: 少ないと子が多く、多いと少ない)
@@ -173,8 +176,6 @@ SICK_RATE = 0.0006            # 病気になる確率(カメの1時間あたり�
 VISIT_LOG_GAP = 900           # よく来る訪問者は、イベント欄には5分に1回だけ書く
 BIG_WAVE_GAP = (15 * 60, 40 * 60)
 N_WAVES = 8                   # 小さな波の数
-N_SCHOOLS = 3
-FISH_PER_SCHOOL = 6
 FRIEND_AFF = 1.0              # この親しさ以上で友達
 
 BREATH_GAP = (180, 480)
@@ -485,7 +486,7 @@ def daylight(ts):
 
 
 # ---------------------------------------------------------------- 生き物と餌
-MOOD_EMOTES = {"note", "star", "flower", "blush", "sparkle", "question", "dots", "sweat", "anger", "surprise",
+MOOD_EMOTES = {"drop", "note", "star", "flower", "blush", "sparkle", "question", "dots", "sweat", "anger", "surprise",
                "club", "diamond", "up", "down", "puff", "lunlun", "bubbles", "cry"}
 
 
@@ -916,7 +917,8 @@ class World:
         self.fx = []              # 描画側への演出 (種類, x, y)
         self.sfx = []             # 描画側への効果音の名前
         self.n_events = 0
-        self.settings = {"waves": True, "fx": True, "waves_vol": 6, "fx_vol": 7}
+        self.settings = {"waves": True, "fx": True, "waves_vol": 6, "fx_vol": 7,
+                         "info": False, "log": 1}     # 画面: くわしい情報(グラフ)・出来事の行数(0/1/3)
         self.time = 0.0
         self.jelly_t = 0.0
         self.births = self.deaths = self.laid = self.merges = self.splits = 0
@@ -934,7 +936,6 @@ class World:
         self.memorials = []       # 識別個体が亡くなったときのまとめ(描画側が表示する)
         self.trend, self.trend_said, self.deaths_starve = [], {}, 0
         self.reef_changed = False
-        self.immigrant_t = 0.0
         self.crisis_t = random.uniform(CRISIS_MIN_DAYS, CRISIS_DAYS * 1.5) * DAY   # 次の危機まで(カメの時間)
         self.surf_log_t = 0.0
         self.clean_log_t = 0.0
@@ -944,10 +945,22 @@ class World:
     # ---- 地形
     @property
     def land_top(self):
-        return self.h - max(40.0, self.h * 0.17)
+        if getattr(self, "_lt_h", None) != self.h:                 # 画面の高さが変わったときだけ計算する
+            self._lt_h, self._lt = self.h, self.h - max(40.0, self.h * 0.17)
+            self._shore_tab = None
+        return self._lt
 
     def shore(self, x):
-        return self.land_top + 4 * math.sin(x / 37.0) + 3 * math.sin(x / 13.0 + 1)
+        """砂浜の線(よく呼ばれるので、x ごとの表を作っておく)。"""
+        lt = self.land_top
+        tab = self._shore_tab
+        if tab is None or len(tab) < self.w + 64:
+            tab = self._shore_tab = [lt + 4 * math.sin((i - 32) / 37.0) + 3 * math.sin((i - 32) / 13.0 + 1)
+                                     for i in range(int(self.w) + 96)]
+        i = int(x) + 32
+        if 0 <= i < len(tab):
+            return tab[i]
+        return lt + 4 * math.sin(x / 37.0) + 3 * math.sin(x / 13.0 + 1)
 
     def in_water(self, x, y):
         return y < self.shore(x) - 2
@@ -1141,9 +1154,6 @@ class World:
                 if log and len(self.meadows) > 1:
                     self.event("seaweed", "A lone seaweed survived and grew into a new meadow!")
         self.meadow_changed = True
-
-    def _near_reef(self, x, y):
-        return any(math.hypot(r.x - x, r.y - y) < r.radius for r in self.reefs)
 
     def alive(self):
         return [t for t in self.turtles if t.alive]
@@ -1580,6 +1590,30 @@ class World:
                 self.vis_log[kind] = self.time
                 self.event("visitor", "A moray eel is peeking out of the rocks")
             return
+        if zone == "weed":                                   # タツノオトシゴ: 海藻の茂みに2匹
+            if not self.plants:
+                return
+            p = random.choice(self.plants)
+            for i in range(2):
+                v = Visitor(kind, p.x + (i * 10 - 5), p.y - 4, 0.0)
+                v.y0, v.home = v.y, p
+                v.flavor_t = 1e9
+                self.visitors.append(v)
+            if self.time - self.vis_log.get(kind, -1e9) > VISIT_LOG_GAP:
+                self.vis_log[kind] = self.time
+                self.event("visitor", "A pair of seahorses is holding tails in the seaweed")
+            return
+        if kind == "butterfly":                              # 砂浜をひらひら
+            sx = random.uniform(40, self.w - 40)
+            y = self.shore(sx) + (self.h - self.shore(sx)) * random.uniform(0.2, 0.6)
+            v = Visitor(kind, -10 if left else self.w + 10, y, 18 if left else -18)
+            v.y0 = y
+            v.flavor_t = 1e9
+            self.visitors.append(v)
+            if self.time - self.vis_log.get(kind, -1e9) > VISIT_LOG_GAP:
+                self.vis_log[kind] = self.time
+                self.event("visitor", "A butterfly is fluttering over the beach")
+            return
         if zone == "air":                                    # 海鳥(グンカンドリ)
             self._spawn_bird()
             return
@@ -1591,11 +1625,12 @@ class World:
             msg = "An octopus crept out of the reef under the moonlight"
         elif zone == "sea":
             y = random.uniform(30, self.land_top * 0.7)
-            sp = {"dolphin": 55, "comb": 5}.get(kind, 16)
+            sp = {"dolphin": 55, "comb": 5, "whaleshark": 9}.get(kind, 16)
             v = Visitor(kind, -40 if left else self.w + 40, y, sp if left else -sp)
             if kind == "comb":
                 v.x = random.uniform(40, self.w - 40)
             msg = {"dolphin": "A dolphin came to visit!", "manta": "A manta ray is gliding by",
+                   "whaleshark": "A gentle whale shark is passing by... so big and so calm",
                    "comb": "Glowing comb jellies drift by, flashing rainbow lights"}[kind]
         else:
             sx = random.uniform(40, self.w - 40)
@@ -1632,6 +1667,24 @@ class World:
         if v.kind == "bird":
             v.anim += dt
             self._move_bird(v, dt)
+            return
+        if v.kind == "seahorse":                              # 海藻のそばで、ゆらゆら
+            if v.leaving:
+                v.y -= 6 * dt
+                if v.t > VISITORS["seahorse"]["stay"] + 8:
+                    v.gone = True
+                return
+            v.y = v.y0 + 2.5 * math.sin(v.t * 0.9 + v.x)
+            return
+        if v.kind == "butterfly":                             # ひらひら(上下にゆれながら)
+            v.x += v.vx * dt
+            v.y = v.y0 + 7 * math.sin(v.t * 3.1) + 3 * math.sin(v.t * 7.3)
+            if random.random() < dt / 5 and not v.leaving:
+                v.vx = -v.vx
+            if not v.leaving:
+                v.x = min(max(10, v.x), self.w - 10)
+            elif v.x < -20 or v.x > self.w + 20:
+                v.gone = True
             return
         if v.kind == "squid":                                 # イカ: すいっ、すいっと進む
             ld = getattr(v, "leader", None)
@@ -1995,6 +2048,8 @@ class World:
     def _calm_things(self, dt, bdt):
         """癒しの小さな出来事: やさしい雨、流れてくる手紙入りのびん、群れの記念日。"""
         self.rain = getattr(self, "rain", 0.0)
+        if getattr(self, "rainbow", 0) > 0:
+            self.rainbow -= dt
         if self.rain > 0:
             self.rain -= dt
             for r in self.reefs:                                  # 雨で海が少し冷える(サンゴにうれしい)
@@ -2002,6 +2057,9 @@ class World:
                     r.last_clean = min(self.bio_time, r.last_clean + bdt * 0.5)
             if self.rain <= 0:
                 self.event("weather", "The rain stopped. The sea smells fresh and clean")
+                if self.phase in ("Daytime", "Sunrise", "Sunset"):
+                    self.rainbow = 120.0                                  # 雨上がりの虹
+                    self.event("weather", "A rainbow appeared over the sea!")
         elif random.random() < dt / RAIN_GAP:
             self.rain = random.uniform(6, 15) * 60
             self.event("weather", "A gentle rain began to fall on the sea...")
@@ -2476,7 +2534,7 @@ class World:
                 if t.energy < 0.35:
                     t.state_t = 0
                 elif random.random() < dt / 6:
-                    t.say("sun", 1.5, force=False)
+                    t.say("drop" if getattr(self, "rain", 0) > 0 else "sun", 1.5, force=False)
             elif st in ("nap", "drift") and t.state_t > 0:
                 if t.energy < 0.35 or (t.air <= 0 and water):     # おなかがすいた・息継ぎ
                     t.state_t = 0
@@ -2602,8 +2660,12 @@ class World:
         if t.state != "swim" or not water:
             return
         g = t.g
-        if getattr(self, "rain", 0) > 0 and random.random() < dt / 300.0:   # 雨つぶを見上げる
-            t.say(random.choice(("diamond", "note", "dots")), 1.6)
+        if getattr(self, "rain", 0) > 0 and random.random() < dt / 120.0 and t.energy > 0.4:
+            t.state, t.state_t = "bask", random.uniform(25, 50)          # 海面に浮かんで、やさしい雨に打たれる
+            t.say("drop", 2.0)
+            if t.name or self.log_ok("rainbask", 600):
+                self.event("weather", "%s floated up to feel the gentle rain on its shell" % self.tag(t))
+            return
         if random.random() < dt / 420.0:                          # ときどき、ふと気持ちが顔に出る(まれに)
             mood = (0.55 * g.get("cheer", 0.5) + 0.35 * t.joy - 0.5 * t.annoy
                     + 0.3 * (t.health - 0.5) - (0.3 if t.energy < 0.3 else 0.0))
@@ -3550,6 +3612,16 @@ class World:
             elif k == "manta":
                 emo("lunlun", -22)
                 self.sfx.append("manta")
+            elif k == "whaleshark":                               # ゆったり、あわをぽこぽこ
+                emo("bubbles", -26)
+                for _ in range(3):
+                    self.fx.append(("ripple", o.x + random.uniform(-20, 20), o.y + random.uniform(-8, 8)))
+            elif k == "seahorse":                                 # しっぽをきゅっと
+                emo("heart" if sum(1 for u in self.visitors if u.kind == "seahorse") > 1 else "lunlun", -10)
+            elif k == "butterfly":                                # ふわっと舞いあがる
+                emo("lunlun", -10)
+                o.y0 -= 15
+                o.vx = -o.vx
             elif k == "bird":
                 emo("bang")
                 o.leaving = True
@@ -3696,7 +3768,12 @@ class World:
                         "comb": ["Comb jelly", "Its rows of tiny paddles flash rainbow lights"],
                         "moray": ["Moray eel", "Lives in the rocks. Turtles keep their distance"],
                         "squid": ["Squid", "A school out hunting in the moonlight"],
-                        "bird": ["Frigatebird", "A seabird. It hunts hatchlings on the beach!"]}[v.kind]
+                        "bird": ["Frigatebird", "A seabird. It hunts hatchlings on the beach!"],
+                        "whaleshark": ["Whale shark", "The biggest fish in the sea, and the gentlest",
+                                       "It only eats plankton. Turtles love to swim along"],
+                        "seahorse": ["Seahorse", "Holds on to the seaweed with its tail",
+                                     "Pairs often hold tails together"],
+                        "butterfly": ["Butterfly", "Fluttering over the warm beach"]}[v.kind]
         for f in self.fish:
             if abs(f.x - x) < 6 and abs(f.y - y) < 5:
                 return ["Tropical fish", "They live around the coral and",
@@ -4133,6 +4210,7 @@ EMOTES = {
     "down": ({"X": "#9ab0ff"}, ("..X..", "..X..", "..X..", "X.X.X", ".XXX.", "..X..")),
     "puff": ({"X": "#f4f4f4", "o": "#ff7a7a"}, (".XX...XX.", "XXXX.XXXX", ".XX.o.XX.", "...ooo...")),
     "lunlun": ({"X": "#ff9de0"}, ("...X....X", "...XX...XX", "...X.X..X.X", "...X....X", ".XXX..XXX", "XXXX.XXXX", ".XX...XX.")),
+    "drop": ({"X": "#8fd8ff", "o": "#e6f8ff"}, ("..X..", "..X..", ".XXX.", "XXoXX", "XoXXX", ".XXX.")),
     "sun": ({"X": "#ffb020", "o": "#ffe46a"}, ("X..X..X", ".X.X.X.", "..ooo..", "XXoooXX", "..ooo..", ".X.X.X.", "X..X..X")),
     "bubbles": ({"X": "#e6fbff", "o": "#9fe2ff"}, ("...XX", "..X.oX", "...XX.", ".X....", "XoX...", ".X....")),
     "egg": ({"X": "#fffdf0"}, (".XX.", "XXXX", "XXXX", "XXXX", ".XX.")),
@@ -4239,6 +4317,23 @@ VIS_ART = {   # どれも右向き(右が頭)。左向きは左右反転して�
                  (".X.....X.", "X..eee..X", "..XoooX..", "XXXxxxXXX", "..XxxxX..", "X..XXX..X",
                   ".X..X..X."))),
 }
+VIS_ART.update({
+    # ジンベエザメ(上から、右向き): 大きな体に白い水玉
+    "whaleshark": ({"X": "#4a6a8a", "o": "#e8f2ff", "x": "#38546e", "e": "#1a2430"},
+                   (("X.....................", "XX....XXXXXXXXXX......", ".XXXXXXoXXoXXoXXXX....",
+                     "..XXXoXXXoXXXoXXXXXXX.", "..XXXXXoXXoXXoXXXXXXeX", "..XXXoXXXoXXXoXXXXXXX.",
+                     ".XXXXXXoXXoXXoXXXX....", "XX....XXXXXXXXXX......", "X....................."),
+                    (".X....................", "XX....XXXXXXXXXX......", "XXXXXXXoXXoXXoXXXX....",
+                     "..XXXoXXXoXXXoXXXXXXX.", "..XXXXXoXXoXXoXXXXXXeX", "..XXXoXXXoXXXoXXXXXXX.",
+                     "XXXXXXXoXXoXXoXXXX....", "XX....XXXXXXXXXX......", ".X...................."))),
+    # タツノオトシゴ(横から): 丸めたしっぽ
+    "seahorse": ({"X": "#ffcf4a", "x": "#e0a020", "e": "#222222"},
+                 ((".XX.", "XeXX", ".XX.", ".XX.", "XXx.", ".XX.", "..X.", ".XX."),
+                  (".XX.", "XeXX", ".XX.", "XXx.", ".XX.", ".XX.", "..X.", ".XX."))),
+    # チョウ(上から): はねをぱたぱた
+    "butterfly": ({"X": "#ff9de0", "o": "#ffe36a", "b": "#5a3a2a"},
+                  (("XX.XX", "XoboX", ".XbX.", "X...X"), (".X.X.", ".XbX.", "..b..", ".X.X."))),
+})
 JELLY_ART = (".XXX.", "XXXXX", "X.X.X", "X.X.X")
 EGG_ART = (".XX.", "XXXX", "XXXX", ".XX.")
 STAR_ART = ("..X..", "..X..", "XXXXX", ".XXX.", "X...X")
@@ -4930,6 +5025,7 @@ class App:
             self.memo_from = n_memo
             self.banner = ("While you were away: %s passed (%s in turtle time)\nBorn %d   Died %d   Eggs laid %d"
                            % (fmt_dur(away), fmt_dur(min(away * TIME_SCALE, OFFLINE_MAX)), b, d, l))
+        self.banner += "\n\u2630 Menu (M)  \u00b7  F1: how to enjoy"
         self.banner_t = 8.0
 
         c = self.canvas
@@ -4951,41 +5047,41 @@ class App:
         self.big_items = [c.create_line(0, 0, 1, 1, fill="#ffffff", width=w, smooth=True, state="hidden",
                                         capstyle="round", tags="wave") for w in (5, 2)]
         self.glitter = [c.create_line(0, 0, 1, 1, width=2, state="hidden", tags="glit") for _ in range(44)]
+        self.rainbow_items = [c.create_arc(0, 0, 1, 1, start=0, extent=180, style="arc", width=3, outline=col,
+                                           stipple="gray50", state="hidden", tags="glit")   # 淡い色で、海に映るように
+                              for col in ("#ffc2c2", "#ffdcb0", "#fff4b8", "#c8f2c8", "#c2e8ff", "#ddd2ff")]
+        self.rainbow_on = False
         self.rel_lines = []
         self.glit_t = 0.0
         self.light_t = 0.0
         self.rel_t = 0.0
         self.fx_items = []
-        self.hud = c.create_text(8, 6, anchor="nw", fill="#04505c", font=("", 9), tags="ui")
-        self.graph_box = c.create_rectangle(0, 0, 1, 1, fill="#e9fbf8", outline="#6cc9c9", tags="ui")
+        # 画面の文字(UI設計: ふだんは最小限。くわしい情報はメニューから)
+        self.hud = c.create_text(8, 6, anchor="nw", fill="#04505c", font=("", 9), tags="ui")       # 1行の状態表示
+        self.hud2 = c.create_text(8, 22, anchor="nw", fill="#04505c", font=("", 8), tags=("ui", "info"))
+        self.graph_box = c.create_rectangle(0, 0, 1, 1, fill="#e9fbf8", outline="#6cc9c9", tags=("ui", "info"))
         self.graph_title = c.create_text(0, 0, anchor="nw", text="Ecosystem (last 2 days)",
-                                         fill="#04505c", font=("", 8), tags="ui")
-        self.graph_lines = [c.create_line(0, 0, 1, 1, fill=col, width=2, tags="ui")
+                                         fill="#04505c", font=("", 8), tags=("ui", "info"))
+        self.graph_lines = [c.create_line(0, 0, 1, 1, fill=col, width=2, tags=("ui", "info"))
                             for col in ("#1d4e89", "#21a35a", "#d24fa8")]
-        self.graph_legend = [c.create_text(0, 0, anchor="nw", fill=col, font=("", 8), tags="ui")
+        self.graph_legend = [c.create_text(0, 0, anchor="nw", fill=col, font=("", 8), tags=("ui", "info"))
                              for col in ("#1d4e89", "#16864a", "#b0338a")]
-        self.log_items = [c.create_text(8, 0, anchor="sw", fill="#6b4a12", font=("", 9), tags="ui")
+        self.log_items = [c.create_text(8, 0, anchor="sw", fill="#6b4a12", font=("", 9), tags=("ui", "log"))
                           for _ in range(3)]
-        self.help = c.create_text(0, 0, anchor="sw", fill="#9a7a3c", font=("", 8), tags="ui",
-                                  text="Click: status  Dbl-click: flip  Stroke: pet  Click water: jellyfish  "
-                                       "Right-click water: seaweed  T: on top  H: hide info  F11: full screen")
-        # 音(波の音・効果音)と ON/OFF ボタン
+        # メニューボタン(右上)。メニューの中身は open_menu
+        self.menu_bg = c.create_rectangle(0, 0, 1, 1, fill="#ffffff", outline="", stipple="gray50",
+                                          tags=("ui", "menubtn"))
+        self.menu_txt = c.create_text(0, 0, anchor="ne", text="\u2630 Menu", fill="#04505c", font=("", 9, "bold"),
+                                      tags=("ui", "menubtn"))
+        c.tag_bind("menubtn", "<ButtonRelease-1>", lambda e: self.open_menu(e.x_root, e.y_root))
+        c.tag_bind("menubtn", "<Enter>", lambda e: c.itemconfigure(self.menu_txt, fill="#0a8f9c"))
+        c.tag_bind("menubtn", "<Leave>", lambda e: c.itemconfigure(self.menu_txt, fill=self.hud_col))
+        self.hud_col = "#04505c"
         st = self.world.settings
+        st.setdefault("info", False)
+        st.setdefault("log", 1)
         self.sound = SoundSystem(st["waves"], st["fx"], waves_vol=st["waves_vol"], fx_vol=st["fx_vol"])
-        self.sound_ui = {}       # "waves"/"fx" → (−, 名前, ＋) の文字
-        for key in ("waves", "fx"):
-            items = tuple(c.create_text(0, 0, anchor="se", font=("", 9, "bold"), tags=("ui", "btn"))
-                          for _ in range(3))
-            self.sound_ui[key] = items
-            minus, label, plus = items
-            c.tag_bind(label, "<Button-1>", lambda e, k=key: self.toggle_sound(k))
-            c.tag_bind(minus, "<Button-1>", lambda e, k=key: self.change_volume(k, -1))
-            c.tag_bind(plus, "<Button-1>", lambda e, k=key: self.change_volume(k, +1))
-        # ボタンの上でマウスホイール → 音量
-        c.bind("<MouseWheel>", lambda e: self.on_wheel(e, 1 if e.delta > 0 else -1))
-        c.bind("<Button-4>", lambda e: self.on_wheel(e, +1))
-        c.bind("<Button-5>", lambda e: self.on_wheel(e, -1))
-        self.update_buttons()
+        self.menu = None
         self.last_event_n = self.world.n_events
         self.follow = None
         self.panel_line = c.create_line(0, 0, 1, 1, fill="#0a6e78", state="hidden", tags="panel")
@@ -4999,8 +5095,10 @@ class App:
                                           state="hidden", tags="tip")
         self.tip_text = c.create_text(0, 0, anchor="nw", fill="#073b42", font=("", 9),
                                       state="hidden", tags="tip")
+        self.bann_sh = c.create_text(351, 191, fill="#0b3a44", font=("", 13, "bold"),   # 文字のかげ(読みやすく)
+                                     justify="center", tags=("tip", "bann"))
         self.bann = c.create_text(350, 190, fill="#ffffff", font=("", 13, "bold"),
-                                  justify="center", tags="tip")
+                                  justify="center", tags=("tip", "bann"))
         self.hud_t = 0.0
         self.tip_t = 0.0
         self.foam_t = 0.0
@@ -5040,6 +5138,12 @@ class App:
             self.root.bind("<KeyPress-%s>" % k, self.toggle_zen)
         self.root.bind("<F11>", self.toggle_full)
         self.root.bind("<Escape>", lambda e: self.toggle_full(off=True))
+        for keys, fn in ((("m", "M"), lambda e: self.open_menu()), (("i", "I"), self.toggle_info),
+                         (("e", "E"), self.cycle_log), (("question",), self.show_help)):
+            for k in keys:
+                self.root.bind("<KeyPress-%s>" % k, fn)
+        self.root.bind("<F1>", self.show_help)
+        self.root.bind("<Control-s>", self.save_now)
         for k in ("o", "O"):                     # 保存先を変える
             self.root.bind("<KeyPress-%s>" % k, lambda e: self.change_save_dir())
         for k in ("f", "F"):
@@ -5081,7 +5185,7 @@ class App:
             for f, art in enumerate(frames):
                 if kind == "coconut":                     # 頭を進む向き(右)に
                     art = tuple("".join(r) for r in rotate(art, 1))
-                sc2 = 3 if kind in ("dolphin", "manta") else 2
+                sc2 = 3 if kind in ("dolphin", "manta", "whaleshark") else 2
                 self.vis_img[(kind, 1, f)] = self._img(art, cols, sc2, sp)
                 self.vis_img[(kind, 3, f)] = self._img(tuple(r[::-1] for r in art), cols, sc2, sp)
                 if kind == "hermit":                     # 引っ越した後の貝殻の色
@@ -5135,10 +5239,11 @@ class App:
             return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255
         sea_dark = lum(tint_rgb(WATER_DEEP, q)) < 0.48
         sand_dark = lum(tint_rgb(hex_rgb(SAND_DRY), q)) < 0.6
-        self.canvas.itemconfigure(self.hud, fill="#f2fbff" if sea_dark else "#04505c")
+        self.hud_col = "#f2fbff" if sea_dark else "#04505c"
+        for it in (self.hud, self.hud2, self.menu_txt):
+            self.canvas.itemconfigure(it, fill=self.hud_col)
         for it in self.log_items:
             self.canvas.itemconfigure(it, fill="#fff3d6" if sand_dark else "#6b4a12")
-        self.canvas.itemconfigure(self.help, fill="#eadcb8" if sand_dark else "#9a7a3c")
         self.canvas.itemconfigure(self.foam, fill=tint_hex("#ffffff", q))
 
     def update_glitter(self):
@@ -5152,9 +5257,18 @@ class App:
         cols = pal.get(w.phase, ("#ffffff",))
         spread = w.phase == "Daytime"
         cx = w.w * (0.15 + 0.7 * (((w.hour % 24) / 24.0 * 2) % 1.0))
+        vis = getattr(self, "_glit_vis", None)
+        if vis is None or len(vis) != len(self.glitter):
+            vis = self._glit_vis = [False] * len(self.glitter)
+        recol = getattr(self, "_glit_phase", None) != w.phase       # 色は時間帯が変わったときだけ塗りなおす(軽く)
+        self._glit_phase = w.phase
         for i, it in enumerate(self.glitter):
+            if recol:
+                c.itemconfigure(it, fill=cols[i % len(cols)])
             if i >= n or random.random() < 0.3:
-                c.itemconfigure(it, state="hidden")
+                if vis[i]:
+                    c.itemconfigure(it, state="hidden")
+                    vis[i] = False
                 continue
             if spread or (w.phase == "Night" and i % 3 == 0):     # 夜は月の道のほかに、海じゅうに銀の粒
                 x, y = random.uniform(0, w.w), random.uniform(6, w.land_top * 0.95)
@@ -5165,7 +5279,9 @@ class App:
                 x = cx + random.gauss(0, width)
                 ln = random.uniform(3, 12)
             c.coords(it, x - ln, y, x + ln, y)
-            c.itemconfigure(it, fill=random.choice(cols), state="normal")
+            if not vis[i]:
+                c.itemconfigure(it, state="normal")
+                vis[i] = True
 
     def turtle_img(self, t, cache, key):
         img = cache.get(key)
@@ -5249,11 +5365,13 @@ class App:
             c.coords(it, gx0 + 4 + (0, 66, 150)[i], gy1 - 15)
         n = len(self.log_items)
         for i, it in enumerate(self.log_items):
-            c.coords(it, 8, w.h - 16 - (n - 1 - i) * 14)
-        c.coords(self.help, 8, w.h - 2)
-        if hasattr(self, "sound_ui"):
-            self.update_buttons()
+            c.coords(it, 8, w.h - 6 - (n - 1 - i) * 14)
+        c.coords(self.menu_txt, w.w - 10, 6)
+        bb = c.bbox(self.menu_txt) or (w.w - 70, 4, w.w - 8, 20)
+        c.coords(self.menu_bg, bb[0] - 6, bb[1] - 2, bb[2] + 4, bb[3] + 2)
         c.coords(self.bann, w.w / 2, w.land_top / 2)
+        c.coords(self.bann_sh, w.w / 2 + 1.5, w.land_top / 2 + 1.5)
+        self.apply_view()
         self.draw_graph()
 
     # ---- 波(World の波を描く)
@@ -5280,9 +5398,12 @@ class App:
         if bw:
             c.coords(self.big_items[0], *pts(bw))
             c.coords(self.big_items[1], *pts(bw, 0.7, 7))
-            for it in self.big_items:
-                c.itemconfigure(it, state="normal", fill=tint_hex("#ffffff", k))
-        else:
+            if recolor or not getattr(self, "_big_on", False):
+                self._big_on = True
+                for it in self.big_items:
+                    c.itemconfigure(it, state="normal", fill=tint_hex("#ffffff", k))
+        elif getattr(self, "_big_on", True):                     # 消すのは1回だけ
+            self._big_on = False
             for it in self.big_items:
                 c.itemconfigure(it, state="hidden")
 
@@ -5450,10 +5571,14 @@ class App:
         self.mouse = None
         self.prev_cursor = None
         self.canvas.itemconfigure("tip", state="hidden")
-        self.canvas.itemconfigure(self.bann, state="normal")
+        self.canvas.itemconfigure("bann", state="normal")
 
     def on_click(self, e):
         """押した瞬間: 長押し(0.7秒)の準備。離したときにクリックとして扱う。"""
+        tags = self.canvas.gettags("current")
+        if "menubtn" in tags or "memo" in tags:              # メニューボタン・カードの上は、海のクリックにしない
+            self.press = None
+            return
         if self.click_job:
             self.root.after_cancel(self.click_job)
             self.click_job = None
@@ -5535,7 +5660,8 @@ class App:
         self.zen = not getattr(self, "zen", False)
         if not self.zen:
             self.canvas.itemconfigure("ui", state="normal")
-            self.banner, self.banner_t = "Info shown (H to hide)", 1.5
+            self.apply_view()
+            self.banner, self.banner_t = "H: hide everything again   M: menu", 1.5
 
     def toggle_full(self, e=None, off=False):
         self.full = False if off else not getattr(self, "full", False)
@@ -5576,43 +5702,135 @@ class App:
                 pass
             self.banner, self.banner_t = "Now saving to:\n%s" % d, 3.0
 
-    def update_buttons(self):
-        """砂浜の右下: [− Waves (W) 60% +]  [− Sound FX (F) 70% +]"""
-        st, c, w = self.world.settings, self.canvas, self.world
-        x = w.w - 8
-        for key, name in (("fx", "Sound FX (F)"), ("waves", "Waves (W)")):
-            minus, label, plus = self.sound_ui[key]
-            on, vol = st[key], st[key + "_vol"]
-            col = "#0a7f8c" if on and vol > 0 else "#a08a6a"
-            c.itemconfigure(plus, text=" + ", fill=col)
-            c.itemconfigure(label, text="%s %s" % (name, ("%d%%" % (vol * 10)) if on else "OFF"), fill=col)
-            c.itemconfigure(minus, text=" − ", fill=col)
-            for it in (plus, label, minus):
-                c.coords(it, x, w.h - 16)
-                bb = c.bbox(it)
-                x -= (bb[2] - bb[0]) if bb else 30
-            x -= 14
+    def apply_view(self):
+        """表示の設定(くわしい情報・出来事の行数)を画面に反映する。"""
+        c, st = self.canvas, self.world.settings
+        if getattr(self, "zen", False):
+            return
+        c.itemconfigure("info", state="normal" if st.get("info") else "hidden")
+        n = st.get("log", 1)
+        for i, it in enumerate(self.log_items):
+            c.itemconfigure(it, state="normal" if i >= len(self.log_items) - n else "hidden")
+        self.hud_t = 0.0
 
-    def on_wheel(self, e, step):
-        near = set(self.canvas.find_overlapping(e.x - 3, e.y - 3, e.x + 3, e.y + 3))
-        for key, items in self.sound_ui.items():
-            if near & set(items):
-                self.change_volume(key, step)
+    def toggle_info(self, e=None):
+        st = self.world.settings
+        st["info"] = not st.get("info")
+        self.apply_view()
+
+    def cycle_log(self, e=None):
+        st = self.world.settings
+        st["log"] = {0: 1, 1: 3, 3: 0}.get(st.get("log", 1), 1)
+        self.apply_view()
+        self.banner, self.banner_t = "Event log: %s" % {0: "off", 1: "latest", 3: "last 3"}[st["log"]], 1.2
+
+    def open_menu(self, x=None, y=None):
+        """メニュー: 表示・音・群れ・ヘルプ。キーの割り当てもここに書いてある(覚えなくても使える)。"""
+        tk, st = self.tk, self.world.settings
+        if self.menu is None:
+            self.mv = {k: tk.BooleanVar(self.root) for k in ("info", "lineage", "rel", "top", "waves", "fx", "full")}
+            self.mi = {k: tk.IntVar(self.root) for k in ("log", "waves_vol", "fx_vol")}
+        mv, mi = self.mv, self.mi
+        mv["info"].set(bool(st.get("info")))
+        mv["lineage"].set(self.show_lineage)
+        mv["rel"].set(self.show_rel)
+        mv["top"].set(self.topmost)
+        mv["waves"].set(st["waves"])
+        mv["fx"].set(st["fx"])
+        mv["full"].set(getattr(self, "full", False))
+        mi["log"].set(st.get("log", 1))
+        mi["waves_vol"].set(st["waves_vol"])
+        mi["fx_vol"].set(st["fx_vol"])
+        m = tk.Menu(self.root, tearoff=0)
+        view = tk.Menu(m, tearoff=0)
+        view.add_checkbutton(label="Colony info & graph", accelerator="I", variable=mv["info"], command=self.toggle_info)
+        log = tk.Menu(view, tearoff=0)
+        for val, name in ((0, "Off"), (1, "Latest event"), (3, "Last 3 events")):
+            log.add_radiobutton(label=name, value=val, variable=mi["log"], command=lambda v=val: self.set_log(v))
+        view.add_cascade(label="Event log  (E)", menu=log)
+        view.add_checkbutton(label="Lineage labels", accelerator="L", variable=mv["lineage"], command=self.toggle_lineage)
+        view.add_checkbutton(label="Friendship lines", accelerator="R", variable=mv["rel"], command=self.toggle_rel)
+        view.add_separator()
+        view.add_command(label="Hide everything (screensaver)", accelerator="H", command=self.toggle_zen)
+        view.add_checkbutton(label="Full screen", accelerator="F11", variable=mv["full"], command=self.toggle_full)
+        view.add_checkbutton(label="Always on top", accelerator="T", variable=mv["top"], command=self.toggle_topmost)
+        m.add_cascade(label="View", menu=view)
+        snd = tk.Menu(m, tearoff=0)
+        for key, name, acc in (("waves", "Wave sound", "W"), ("fx", "Sound effects", "F")):
+            snd.add_checkbutton(label=name, accelerator=acc, variable=mv[key], command=lambda k=key: self.toggle_sound(k))
+            vol = tk.Menu(snd, tearoff=0)
+            for v in range(1, 11):
+                vol.add_radiobutton(label="%d%%" % (v * 10), value=v, variable=mi[key + "_vol"],
+                                    command=lambda k=key, v=v: self.set_volume(k, v))
+            snd.add_cascade(label="%s volume" % name, menu=vol)
+        m.add_cascade(label="Sound", menu=snd)
+        col = tk.Menu(m, tearoff=0)
+        col.add_command(label="Save now", accelerator="Ctrl+S", command=self.save_now)
+        col.add_command(label="Change save folder...", accelerator="O", command=self.change_save_dir)
+        m.add_cascade(label="Colony", menu=col)
+        m.add_separator()
+        m.add_command(label="How to enjoy...", accelerator="F1", command=self.show_help)
+        self.menu = m
+        if x is None:
+            x = self.root.winfo_rootx() + self.world.w - 160
+            y = self.root.winfo_rooty() + 24
+        try:
+            m.tk_popup(int(x), int(y))
+        finally:
+            m.grab_release()
+
+    def set_log(self, v):
+        self.world.settings["log"] = v
+        self.apply_view()
+
+    def set_volume(self, key, v):
+        st = self.world.settings
+        st[key + "_vol"], st[key] = v, True
+        self.apply_sound(key)
+
+    def save_now(self, e=None):
+        try:
+            save_world(self.world, self.save_dir)
+            self.banner, self.banner_t = "Saved", 1.2
+        except OSError as ex:
+            self.banner, self.banner_t = "Could not save: %s" % ex, 3.0
+
+    def show_help(self, e=None):
+        """遊び方(できることの一覧)。カードで表示し、クリックで閉じる。"""
+        c, w = self.canvas, self.world
+        self.close_memorial()
+        lines = ("How to enjoy the sea", "",
+                 "Just watch. The sea takes care of itself.", "",
+                 "Click a turtle ........ show its status (click again to hide)",
+                 "Hold on a turtle ...... name it and follow its whole life",
+                 "Double-click a turtle . flip it over (it may not like that)",
+                 "Move over a turtle .... pet it",
+                 "Click other creatures . they react in their own way",
+                 "Click the water ....... drop a jellyfish",
+                 "Right-click the water . plant seaweed",
+                 "Circle over a coral ... stir the water and cool it down", "",
+                 "Keys:  M menu   I info   E event log   H hide everything",
+                 "       F11 full screen   T on top   W/F sounds   L/R labels/lines")
+        txt = c.create_text(0, 0, anchor="nw", fill="#073b42", font=("Courier", 9), text="\n".join(lines[1:]), tags="memo")
+        title = c.create_text(0, 0, anchor="nw", fill="#0a6e78", font=("", 12, "bold"), text=lines[0], tags="memo")
+        bb = c.bbox(txt)
+        wid, hgt = bb[2] - bb[0] + 28, bb[3] - bb[1] + 60
+        x0, y0 = max(4, (w.w - wid) / 2), max(4, (w.h - hgt) / 2)
+        box = c.create_rectangle(x0, y0, x0 + wid, y0 + hgt, fill="#fffef6", outline="#0a6e78", width=2, tags="memo")
+        c.tag_lower(box, txt)
+        c.coords(title, x0 + 14, y0 + 10)
+        c.coords(txt, x0 + 14, y0 + 36)
+        close = c.create_text(x0 + wid - 12, y0 + hgt - 10, anchor="se", fill="#a0502a", font=("", 10, "bold"),
+                              text="[Close]", tags="memo")
+        for it in (box, title, txt, close):
+            c.tag_bind(it, "<Button-1>", lambda e: self.root.after(1, self.close_memorial))
+        self.memo_items = [box, title, txt, close]
+        c.tag_raise("memo")
 
     def toggle_sound(self, key):
         st = self.world.settings
         st[key] = not st[key]
         self.apply_sound(key)
-        label = "Wave sound" if key == "waves" else "Sound effects"
-        self.banner, self.banner_t = "%s: %s" % (label, "ON" if st[key] else "OFF"), 1.5
-
-    def change_volume(self, key, step):
-        st = self.world.settings
-        st[key + "_vol"] = max(0, min(10, st[key + "_vol"] + step))
-        st[key] = True
-        self.apply_sound(key)
-        label = "Wave sound" if key == "waves" else "Sound effects"
-        self.banner, self.banner_t = "%s volume: %d%%" % (label, st[key + "_vol"] * 10), 1.2
 
     def apply_sound(self, key):
         st = self.world.settings
@@ -5623,7 +5841,8 @@ class App:
             if st["fx"]:
                 self.sound.last.pop("note", None)
                 self.sound.play("note")                  # 試し聞き
-        self.update_buttons()
+        self.banner, self.banner_t = "%s: %s" % ("Wave sound" if key == "waves" else "Sound effects",
+                                                ("%d%%" % (st[key + "_vol"] * 10)) if st[key] else "OFF"), 1.2
 
     def play_sounds(self):
         """世界で起きたこと(出来事・演出・表情)を効果音にする。"""
@@ -5758,9 +5977,9 @@ class App:
         for f in w.fish:                                # クリーニング中の魚はカメの上に
             ent = ftab.get(id(f))
             want = "fishtop" if f.school.cleaning is not None else "fish"
-            if ent and (len(ent) < 3 or ent[2] != want):
+            if ent and (len(ent) < 5 or ent[4] != want):
                 c.itemconfigure(ent[0], tags=(want,))
-                ent[2:] = [want]
+                ent[4:] = [want]
                 self.order_dirty = True
         self._sync("visitor", w.visitors,
                    lambda v: self.vis_img[(v.kind + ("2" if getattr(v, "shell", 0) or getattr(v, "color", 0) else ""),
@@ -5783,7 +6002,8 @@ class App:
                 ent[4] = key
             c.coords(ent[0], round(t.x), round(t.y))
             ey = t.y - t.radius - 9
-            if t.emote != ent[5]:                       # 表情が変わったら、ときどき効果音
+            emo_changed = t.emote != ent[5]
+            if emo_changed:                             # 表情が変わったら、ときどき効果音
                 ent[5] = t.emote
                 name = EMOTE_SOUND.get(t.emote)
                 if name and (t.id == self.follow or random.random() < 0.35):
@@ -5793,7 +6013,8 @@ class App:
                     ent[1] = c.create_image(t.x, ey, image=self.emote_img[t.emote], tags="fx")
                     self.order_dirty = True
                 else:
-                    c.itemconfigure(ent[1], image=self.emote_img[t.emote])
+                    if emo_changed:
+                        c.itemconfigure(ent[1], image=self.emote_img[t.emote])
                     c.coords(ent[1], round(t.x), round(ey))
             elif ent[1] is not None:
                 c.delete(ent[1])
@@ -5847,6 +6068,15 @@ class App:
             c.delete(self.shark_item)
             self.shark_item = None
 
+        rb = getattr(w, "rainbow", 0) > 0                 # 雨上がりの虹(海に映る)
+        if rb != self.rainbow_on or (rb and int(w.rainbow) % 10 == 0):
+            self.rainbow_on = rb
+            cx, cy, r0 = w.w * 0.5, w.land_top - 6, min(w.w * 0.42, w.land_top * 0.85)
+            for i, it in enumerate(self.rainbow_items):
+                r1 = r0 - i * 5
+                c.coords(it, cx - r1, cy - r1, cx + r1, cy + r1)
+                c.itemconfigure(it, state="normal" if rb else "hidden",
+                                stipple="gray25" if rb and w.rainbow < 20 else "gray50")
         if getattr(w, "rain", 0) > 0:                   # やさしい雨: 水面に小さな波紋
             for _ in range(int(dt * 7) + (random.random() < dt * 7 % 1)):
                 x, y = random.uniform(0, w.w), random.uniform(0, w.land_top)
@@ -5914,29 +6144,35 @@ class App:
             alive = w.alive()
             nf = sum(t.sex == "F" for t in alive)
             herb = sum(t.herbivore for t in alive)
-            names = {"dolphin": "Dolphin", "manta": "Manta", "hermit": "Hermit crab", "ghost": "Ghost crab",
-                     "octopus": "Octopus", "comb": "Comb jelly", "coconut": "Coconut crab",
-                     "moray": "Moray eel", "squid": "Squid", "bird": "Frigatebird"}
+            names = {k: v.capitalize() for k, v in VIS_NAMES.items()}
             cnt = {}
             for v in w.visitors:
                 cnt[names[v.kind]] = cnt.get(names[v.kind], 0) + 1
             vis = [n + (" x%d" % k if k > 1 else "") for n, k in cnt.items()]
             if w.shark:
                 vis.append("SHARK!")
-            c.itemconfigure(self.hud, text=(
-                "Day %d  %s %s   Turtles %d (F%d M%d, herb %d / omni %d)   Eggs %d   Gen %d\n"
-                "Seaweed %d   Jellyfish %d   Born %d   Died %d   Merged %d   Split %d\n%s"
-                % (int(w.bio_time // 86400) + 1, time.strftime("%H:%M", time.localtime(w.now_ts)), w.phase,
-                   len(alive), nf,
-                   len(alive) - nf, herb, len(alive) - herb, len(w.eggs), w.max_gen,
-                   len(w.plants), len(w.jellies), w.births, w.deaths, w.merges, w.splits,
-                   ("Visitors: " + ", ".join(vis)) if vis else "")))
+            hud = "Day %d  %s  %s  \u00b7  %d turtle%s%s%s" % (
+                int(w.bio_time // 86400) + 1, time.strftime("%H:%M", time.localtime(w.now_ts)), w.phase,
+                len(alive), "" if len(alive) == 1 else "s", ("  \u00b7  %d eggs" % len(w.eggs)) if w.eggs else "",
+                "  \u00b7  rain" if getattr(w, "rain", 0) > 0 else "")
+            if hud != getattr(self, "_hud_txt", None):            # 変わったときだけ書きかえる(軽く)
+                self._hud_txt = hud
+                c.itemconfigure(self.hud, text=hud)
+            if w.settings.get("info"):
+                c.itemconfigure(self.hud2, text=(
+                    "Females %d  Males %d  (herbivore %d / omnivore %d)   Generation %d\n"
+                    "Seaweed %d   Jellyfish %d   Born %d   Died %d\n%s"
+                    % (nf, len(alive) - nf, herb, len(alive) - herb, w.max_gen,
+                       len(w.plants), len(w.jellies), w.births, w.deaths,
+                       ("Visitors: " + ", ".join(vis)) if vis else "")))
+                self.draw_graph()
+            room = max(30, int((w.w - 20) / 6.2))
             for i, it in enumerate(self.log_items):
                 k = len(w.events) - len(self.log_items) + i
                 line = ("%s  %s" % (w.events[k][0], w.events[k][2])) if k >= 0 else ""
-                room = max(30, int((w.w - 300) / 6.2))            # 右下の音量表示と重ならない長さ
-                c.itemconfigure(it, text=line if len(line) <= room else line[:room - 1] + "\u2026")
-            self.draw_graph()
+                line = line if len(line) <= room else line[:room - 1] + "\u2026"
+                if c.itemcget(it, "text") != line:
+                    c.itemconfigure(it, text=line)
 
         self.update_panel(dt)
         if w.night > 0.55:                              # 夜光虫
@@ -5947,6 +6183,9 @@ class App:
             for v in w.visitors:
                 if v.kind in ("octopus", "comb", "dolphin", "manta") and random.random() < dt * 2:
                     self.add_fx("plankton", v.x + random.uniform(-8, 8), v.y + random.uniform(-6, 6))
+            if random.random() < dt * 3:                 # ウミホタル: 波打ちぎわが青く光る
+                x = random.uniform(0, w.w)
+                self.add_fx("plankton", x, w.shore(x) - random.uniform(1, 6))
         if len(w.memorials) > self.memo_seen and not self.memo_items:
             self.show_memorial(w.memorials[self.memo_seen])
             self.memo_seen += 1
@@ -5956,7 +6195,7 @@ class App:
             self.update_tip()
         if self.banner:
             self.banner_t -= dt
-            c.itemconfigure(self.bann, text=self.banner if self.banner_t > 0 else "")
+            c.itemconfigure("bann", text=self.banner if self.banner_t > 0 else "")
             if self.banner_t <= 0:
                 self.banner = None
 
@@ -6070,7 +6309,7 @@ class App:
         info = None if self.world.hit(mx, my, pad=2) else self.world.hover_info(mx, my)
         if not info:
             c.itemconfigure("tip", state="hidden")
-            c.itemconfigure(self.bann, state="normal")
+            c.itemconfigure("bann", state="normal")
             return
         c.itemconfigure(self.tip_text, text="\n".join(info), state="normal")
         x0, y0, x1, y1 = c.bbox(self.tip_text)
@@ -6080,7 +6319,7 @@ class App:
         c.coords(self.tip_box, x, y, x + tw, y + th)
         c.coords(self.tip_text, x + 6, y + 5)
         c.itemconfigure(self.tip_box, state="normal")
-        c.itemconfigure(self.bann, state="hidden")
+        c.itemconfigure("bann", state="hidden")
 
     def draw_graph(self):
         c, h = self.canvas, self.world.history
@@ -6109,14 +6348,17 @@ class App:
             ent = table.get(k)
             img = img_fn(o)
             if ent is None:
-                table[k] = [c.create_image(round(o.x), round(o.y), image=img, tags=name), img]
+                table[k] = [c.create_image(round(o.x), round(o.y), image=img, tags=name), img, round(o.x), round(o.y)]
                 self.order_dirty = True
             else:
                 if ent[1] is not img:
                     c.itemconfigure(ent[0], image=img)
                     ent[1] = img
                 if move:
-                    c.coords(ent[0], round(o.x), round(o.y))
+                    pos = (round(o.x), round(o.y))
+                    if pos != ent[2:4]:                           # 動いたときだけ
+                        c.coords(ent[0], *pos)
+                        ent[2:4] = pos
         for k in list(table):
             if k not in ids:
                 c.delete(table.pop(k)[0])

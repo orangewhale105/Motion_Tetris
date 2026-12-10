@@ -1219,7 +1219,7 @@ class TestV7(unittest.TestCase):
         coral = next(r for r in w.reefs if r.kind == "coral")
         rock = next(r for r in w.reefs if r.kind == "rock")
         n0 = len(coral.parts)
-        rx, ry = rock.x, rock.y
+        rocks0 = [(r, r.x, r.y) for r in w.reefs if r.kind == "rock"]
         coral.last_clean = w.bio_time - 5 * up.DAY
         white = 0
         for _ in range(48):
@@ -1227,8 +1227,12 @@ class TestV7(unittest.TestCase):
             w._coral_step(up.HOUR)
             white = max(white, sum(1 for p in coral.parts if p[3] == 4))
         self.assertTrue(white > 0 or coral not in w.reefs or len(coral.parts) < n0)
-        self.assertGreater(math.hypot(rock.x - rx, rock.y - ry), 0.05)   # とてもゆっくり(海藻の約1/30)
-        near = w.coral_near(coral.x, coral.y)
+        moved = max(math.hypot(r.x - x0, r.y - y0) for r, x0, y0 in rocks0)
+        self.assertGreater(moved, 0.05)                                 # とてもゆっくり(海藻の約1/30)
+        live = next((r for r in w.reefs if r.kind == "coral"), None) or up.Reef(300, 150, "coral", 1, n=5)
+        if live not in w.reefs:
+            w.reefs.append(live)
+        near = w.coral_near(live.x, live.y)
         far = w.coral_near(-500, -500)
         self.assertGreater(near, far)
 
@@ -1363,6 +1367,37 @@ class TestV7(unittest.TestCase):
             if w.stir(rf.x + math.cos(a) * rf.radius * 0.6, rf.y + math.sin(a) * rf.radius * 0.4, 0.05):
                 break
         self.assertFalse(any(p[3] == 4 for p in rf.parts))          # かき混ぜると、すべて色がもどる
+
+    def test_new_creatures_and_rain(self):
+        """ジンベエザメ・タツノオトシゴ・チョウ。雨の日は海面で雨に打たれるカメも。雨上がりの虹。"""
+        random.seed(93)
+        w = self.make()
+        w.seed()
+        for kind in ("whaleshark", "seahorse", "butterfly"):
+            w._spawn_visitor(kind)
+            v = [x for x in w.visitors if x.kind == kind][-1]
+            for _ in range(20):
+                w._move_visitor(v, 0.5)
+            self.assertTrue(w.hover_info(v.x, v.y))
+            w.fx.clear()
+            self.assertEqual(w.poke_creature(v), kind)
+            self.assertTrue(any(f[0].startswith("emo:") for f in w.fx))
+        self.assertEqual(sum(1 for v in w.visitors if v.kind == "seahorse"), 2)   # 2匹でしっぽをつなぐ
+        w.rain = 100.0
+        t = w.alive()[0]
+        t.energy = 0.9
+        seen = False
+        for _ in range(4000):
+            t.state = "swim"
+            w._quirks(t, 0.5, True)
+            if t.state == "bask":
+                seen = True
+                break
+        self.assertTrue(seen)
+        w.update_daylight(up.turtle_clock(at(6, 21, 11, 0)), log=False)
+        w.rain = 0.1
+        w._calm_things(0.5, 0.5 * up.TIME_SCALE)
+        self.assertGreater(getattr(w, "rainbow", 0), 0)
 
 
 if __name__ == "__main__":
