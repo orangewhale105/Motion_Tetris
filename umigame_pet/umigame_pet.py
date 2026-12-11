@@ -3797,6 +3797,12 @@ class World:
                         "seahorse": ["Seahorse", "Holds on to the seaweed with its tail",
                                      "Pairs often hold tails together"],
                         "butterfly": ["Butterfly", "Fluttering over the warm beach"]}[v.kind]
+        for r in self.reefs:                                     # 白化したサンゴは、魚より先に知らせる
+            if (r.kind == "coral" and math.hypot(r.x - x, r.y - y) < r.radius
+                    and any(p[3] == 4 for p in r.parts)):
+                return ["Coral reef (bleached)",
+                        "Bleached: %d of %d parts" % (sum(1 for p in r.parts if p[3] == 4), len(r.parts)),
+                        "Stir the water here with the mouse to heal it!"]
         for f in self.fish:
             if abs(f.x - x) < 6 and abs(f.y - y) < 5:
                 return ["Tropical fish", "They live around the coral and",
