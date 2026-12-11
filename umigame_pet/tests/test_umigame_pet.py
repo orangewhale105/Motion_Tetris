@@ -1356,8 +1356,12 @@ class TestV7(unittest.TestCase):
         self.assertTrue(all(coral.y + p[1] + 6 <= w.shore(coral.x + p[0]) for p in coral.parts))
 
     def test_only_bleached_coral_is_white(self):
-        whites = [i for i, c in enumerate(up.CORAL_COLORS) if c[0].lower() in ("#fbfbf8", "#ffffff", "#f4f4f0")]
-        self.assertEqual(whites, [4])                                # 元から白いサンゴはない
+        import colorsys
+        for i, cols in enumerate(up.CORAL_COLORS[:4]):              # 元の色は、どの部分も白っぽくない
+            for c in cols:
+                r, g, b = (int(c[k:k + 2], 16) / 255 for k in (1, 3, 5))
+                self.assertGreater(colorsys.rgb_to_hsv(r, g, b)[1], 0.35, (i, c))
+        self.assertEqual(up.CORAL_COLORS[4][0], "#ffffff")            # 白いのは白化だけ
         random.seed(92)
         w = self.make()
         rf = next(r for r in w.reefs if r.kind == "coral")
@@ -1398,6 +1402,24 @@ class TestV7(unittest.TestCase):
         w.rain = 0.1
         w._calm_things(0.5, 0.5 * up.TIME_SCALE)
         self.assertGreater(getattr(w, "rainbow", 0), 0)
+
+    def test_stir_works_off_center_and_on_overlapping_corals(self):
+        """サンゴの中心のまわりでなくても、サンゴの上でぐるぐる回せば効く。近くに別のサンゴがあっても、回した場所のサンゴが治る。"""
+        random.seed(94)
+        w = self.make()
+        corals = [r for r in w.reefs if r.kind == "coral"]
+        for rf in corals:
+            rf.parts = [(p[0], p[1], p[2], 4) for p in rf.parts]
+        target = corals[0]
+        px, py = target.x + target.parts[-1][0], target.y + target.parts[-1][1]   # 端の部分の上で小さく回す
+        done = False
+        for i in range(400):
+            a = i * 0.35
+            if w.stir(px + math.cos(a) * 12, py + math.sin(a) * 9, 0.03):
+                done = True
+                break
+        self.assertTrue(done)
+        self.assertFalse(any(p[3] == 4 for p in target.parts))
 
 
 if __name__ == "__main__":

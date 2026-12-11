@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.8.0"
+VERSION = "7.8.1"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -3527,41 +3527,50 @@ class World:
         return name
 
     def stir(self, x, y, dt):
-        """サンゴのあたりでカーソルをぐるぐる回すと、海の水がかき混ぜられて水温が下がり、サンゴが元気になる。"""
-        best = None
-        for rf in self.reefs:
-            if rf.kind == "coral" and math.hypot(rf.x - x, rf.y - y) < rf.radius + 25:
-                best = rf
-                break
+        """サンゴのあたりでカーソルをぐるぐる回すと、海の水がかき混ぜられて水温が下がり、サンゴが元気になる。
+        回すのはサンゴの中心のまわりでなくてよい(カーソルの進む向きが回った量で判定)。
+        3周ほど回すと、回していた場所にいちばん近いサンゴ礁が元気になり、白化した部分がすべて色を取りもどす。"""
         st = getattr(self, "_stir", None)
-        if best is None or st is None or st[0] is not best:
-            self._stir = (best, math.atan2(y - (best.y if best else 0), x - (best.x if best else 0)), 0.0, self.time)
+        if st is None or dt > 1.5:                               # 久しぶりの動きは、はじめから
+            self._stir = {"x": x, "y": y, "hd": None, "acc": 0.0, "pts": [(x, y)]}
             return False
-        rf, a0, acc, t0 = st
-        a = math.atan2(y - rf.y, x - rf.x)
-        da = (a - a0 + math.pi) % math.tau - math.pi
-        acc = acc * max(0.0, 1 - dt * 0.15) + da                 # 止めると、少しずつ忘れる
-        if abs(acc) > 3 * math.tau:                              # 3周ほど回すと
-            acc = 0.0
-            rf.last_clean = self.bio_time                        # 水温が下がる(しばらくのあいだ)
-            fixed = 0
-            for i, pp in enumerate(rf.parts):                   # 白化した部分がすべて色を取りもどす
-                if pp[3] == 4:
-                    rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
-                    fixed += 1
-            if fixed:
-                self.reef_changed = True
-            for _ in range(4):
-                self.fx.append(("ripple", rf.x + random.uniform(-20, 20), rf.y + random.uniform(-14, 14)))
-            self.fx.append(("emo:sparkle", rf.x, rf.y - rf.radius * 0.6))
-            self.sfx.append("whoosh")
-            if self.log_ok("stir", 120):
-                self.event("coral", "You stirred the water... the bleached coral got its color back!" if fixed
-                           else "You stirred the water... the coral cooled down and looks healthier")
-            self._stir = (rf, a, acc, self.time)
-            return True
-        self._stir = (rf, a, acc, self.time)
-        return False
+        dx, dy = x - st["x"], y - st["y"]
+        if dx * dx + dy * dy < 4:
+            return False
+        st["x"], st["y"] = x, y
+        hd = math.atan2(dy, dx)
+        if st["hd"] is not None:
+            da = (hd - st["hd"] + math.pi) % math.tau - math.pi
+            if abs(da) < 1.5:                                    # 急な折り返しは数えない
+                st["acc"] = st["acc"] * max(0.0, 1 - dt * 0.15) + da
+        st["hd"] = hd
+        st["pts"] = (st["pts"] + [(x, y)])[-80:]
+        if abs(st["acc"]) < 3 * math.tau:
+            return False
+        st["acc"] = 0.0
+        cx = sum(p[0] for p in st["pts"]) / len(st["pts"])     # 回していた場所の中心
+        cy = sum(p[1] for p in st["pts"]) / len(st["pts"])
+        st["pts"] = [(x, y)]
+        rf = min((r for r in self.reefs if r.kind == "coral"),
+                 key=lambda r: math.hypot(r.x - cx, r.y - cy) - r.radius, default=None)
+        if rf is None or math.hypot(rf.x - cx, rf.y - cy) > rf.radius + 40:
+            return False
+        rf.last_clean = self.bio_time                            # 水温が下がる(しばらくのあいだ)
+        fixed = 0
+        for i, pp in enumerate(rf.parts):                       # 白化した部分がすべて色を取りもどす
+            if pp[3] == 4:
+                rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
+                fixed += 1
+        if fixed:
+            self.reef_changed = True
+        for _ in range(4):
+            self.fx.append(("ripple", rf.x + random.uniform(-20, 20), rf.y + random.uniform(-14, 14)))
+        self.fx.append(("emo:sparkle", rf.x, rf.y - rf.radius * 0.6))
+        self.sfx.append("whoosh")
+        if fixed or self.log_ok("stir", 120):
+            self.event("coral", "You stirred the water... the bleached coral got its color back!" if fixed
+                       else "You stirred the water... the coral cooled down and looks healthier")
+        return True
 
     def creature_at(self, x, y):
         """クリックした場所にいるカメ以外の生き物(と、流れてきたびん)。"""
@@ -4255,9 +4264,9 @@ REEF_ART = {
     "rock1": ("..oooo..", ".oXXXXo.", "oXXXXXXx", "XXXXXxXx", ".XXxxxx.", "..xxxx.."),
     "rock2": ("...oooo...", "..oXXXXo..", ".oXXXXXXo.", "oXXXXXXXXx", "XXXXXXxXxx", ".XXXxxxxx.", "..xxxxxx.."),
 }
-CORAL_COLORS = (("#ff7f9e", "#c9506e", "#ffadc2"), ("#ff9a52", "#c96a2c", "#ffbe8a"),
-                ("#b483ff", "#8155c9", "#cfaeff"), ("#ffcf33", "#c99d16", "#ffe070"),
-                ("#fbfbf8", "#cfcfc8", "#ffffff"))          # 最後だけが白(白化したサンゴ)。元から白いサンゴはない
+CORAL_COLORS = (("#ff6f92", "#c24766", "#ff9bb3"), ("#ff8c3c", "#c25e1e", "#ffac6c"),
+                ("#a774ff", "#764ac2", "#c29cff"), ("#ffbf1f", "#c28f0a", "#ffd65c"),
+                ("#ffffff", "#dcdcd6", "#ffffff"))          # 最後だけが白(白化したサンゴ)。元の色は、どれも白っぽくない濃い色
 ROCK_COLORS = ("#8395a6", "#5f7182", "#aebdca")
 FISH_ART = {   # 右向き(左が尾びれ、右が頭)
     "yellow": ({"X": "#ffe04a", "e": "#222222"}, ("X.XXX..", "XXXXXeX", "X.XXX..")),
@@ -5562,8 +5571,7 @@ class App:
             t = self.world.hit(e.x, e.y, pad=0)
             if t:
                 self.world.pet(t, dist)
-            else:
-                self.world.stir(e.x, e.y, now - (self.prev_stir or now))   # サンゴのあたりで、ぐるぐる
+            self.world.stir(e.x, e.y, now - (self.prev_stir or now))       # ぐるぐる(カメの上を通ってもよい)
         self.prev_stir = now
 
     def on_leave(self, e):
