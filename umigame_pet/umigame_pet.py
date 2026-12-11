@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.8.1"
+VERSION = "7.8.2"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -3545,24 +3545,26 @@ class World:
                 st["acc"] = st["acc"] * max(0.0, 1 - dt * 0.15) + da
         st["hd"] = hd
         st["pts"] = (st["pts"] + [(x, y)])[-80:]
-        if abs(st["acc"]) < 3 * math.tau:
+        st["path"] = st.get("path", 0.0) * max(0.0, 1 - dt * 0.2) + math.sqrt(dx * dx + dy * dy)
+        # 2周ほど回す、または、ぐしゃぐしゃとかき混ぜる(動いた道のり 600 点ほど)
+        if abs(st["acc"]) < 2 * math.tau and st["path"] < 600:
             return False
-        st["acc"] = 0.0
-        cx = sum(p[0] for p in st["pts"]) / len(st["pts"])     # 回していた場所の中心
-        cy = sum(p[1] for p in st["pts"]) / len(st["pts"])
-        st["pts"] = [(x, y)]
-        rf = min((r for r in self.reefs if r.kind == "coral"),
-                 key=lambda r: math.hypot(r.x - cx, r.y - cy) - r.radius, default=None)
-        if rf is None or math.hypot(rf.x - cx, rf.y - cy) > rf.radius + 40:
+        pts = st["pts"]
+        st["acc"], st["path"], st["pts"] = 0.0, 0.0, [(x, y)]
+        near = []                                                # かき混ぜた場所の近くのサンゴ礁は、どれも元気になる
+        for r in self.reefs:
+            if r.kind != "coral":
+                continue
+            d = min(math.hypot(r.x + p[0] - px, r.y + p[1] - py) for p in r.parts for px, py in pts[::4])
+            if d < 45:
+                near.append((d, r))
+        if not near:
             return False
-        rf.last_clean = self.bio_time                            # 水温が下がる(しばらくのあいだ)
-        fixed = 0
-        for i, pp in enumerate(rf.parts):                       # 白化した部分がすべて色を取りもどす
-            if pp[3] == 4:
-                rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
-                fixed += 1
-        if fixed:
-            self.reef_changed = True
+        near.sort(key=lambda dr: dr[0])
+        for _, rf in near[1:]:
+            self._heal_coral(rf)
+        rf = near[0][1]
+        fixed = self._heal_coral(rf)
         for _ in range(4):
             self.fx.append(("ripple", rf.x + random.uniform(-20, 20), rf.y + random.uniform(-14, 14)))
         self.fx.append(("emo:sparkle", rf.x, rf.y - rf.radius * 0.6))
@@ -3571,6 +3573,18 @@ class World:
             self.event("coral", "You stirred the water... the bleached coral got its color back!" if fixed
                        else "You stirred the water... the coral cooled down and looks healthier")
         return True
+
+    def _heal_coral(self, rf):
+        """水温を下げ、白化した部分をすべて元の色にもどす。もどした数を返す。"""
+        rf.last_clean = self.bio_time
+        fixed = 0
+        for i, pp in enumerate(rf.parts):
+            if pp[3] == 4:
+                rf.parts[i] = (pp[0], pp[1], pp[2], random.randrange(4))
+                fixed += 1
+        if fixed:
+            self.reef_changed = True
+        return fixed
 
     def creature_at(self, x, y):
         """クリックした場所にいるカメ以外の生き物(と、流れてきたびん)。"""
@@ -3793,8 +3807,13 @@ class World:
         for r in self.reefs:
             if math.hypot(r.x - x, r.y - y) < r.radius:
                 if r.kind == "coral":
-                    return ["Coral reef", "Home of tropical fish. Turtles rest,",
-                            "sleep and get cleaned here"]
+                    white = sum(1 for p in r.parts if p[3] == 4)
+                    warm = (self.bio_time - (r.last_clean if r.last_clean is not None else self.bio_time)) / DAY
+                    return ["Coral reef", "Home of tropical fish. Turtles rest,", "sleep and get cleaned here",
+                            ("Bleached: %d of %d parts. Stir the water here with the mouse to heal it!"
+                             % (white, len(r.parts))) if white else
+                            ("The water is getting warm... (no turtle cleaning for %.1f days)" % warm
+                             if warm > CORAL_WARM_DAYS * 0.6 else "Healthy")]
                 return ["Rocks", "A quiet place for turtles to sleep at night"]
         for p in self.plants:
             if math.hypot(p.x - x, p.y - y) < 5 + 4 * p.stage:

@@ -1421,6 +1421,23 @@ class TestV7(unittest.TestCase):
         self.assertTrue(done)
         self.assertFalse(any(p[3] == 4 for p in target.parts))
 
+    def test_scribble_also_heals_and_hover_tells(self):
+        """ぐしゃぐしゃとかき混ぜても治る。サンゴにマウスを重ねると、白化していることと治し方が出る。"""
+        random.seed(95)
+        w = self.make()
+        rf = next(r for r in w.reefs if r.kind == "coral")
+        rf.parts = [(p[0], p[1], p[2], 4) for p in rf.parts]
+        info = "\n".join(w.hover_info(rf.x, rf.y))
+        self.assertIn("Stir the water", info)
+        done = False
+        for i in range(300):
+            x = rf.x + (30 if i % 2 else -30) + random.uniform(-3, 3)
+            if w.stir(x, rf.y + random.uniform(-6, 6), 0.03):
+                done = True
+                break
+        self.assertTrue(done)
+        self.assertFalse(any(p[3] == 4 for p in rf.parts))
+
 
 if __name__ == "__main__":
     unittest.main()
