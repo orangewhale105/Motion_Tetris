@@ -1438,6 +1438,34 @@ class TestV7(unittest.TestCase):
         self.assertTrue(done)
         self.assertFalse(any(p[3] == 4 for p in rf.parts))
 
+    def test_drag_wave_surf_or_roll(self):
+        """ドラッグで起こした小波がカメにぶつかると、サーフィンするか、波に巻かれてくるくる。"""
+        random.seed(96)
+        seen = set()
+        for i in range(12):
+            w = self.make()
+            w.vis_t = {k: 1e9 for k in w.vis_t}
+            w.shark_t = w.big_t = 1e9
+            t = up.Turtle(dict(up.random_genome(), surf=i / 11.0), 300, 200, age=up.ADULT_AGE)
+            t.energy, t.air, t.fatigue = 0.9, 999, 0.0
+            w.turtles = [t]
+            wv = w.make_wave(250, 150, 360, 155)
+            self.assertIsNotNone(wv)
+            for _ in range(60):
+                w.step(0.1)
+                t.air = 999
+                if t.state in ("surf", "wipeout"):
+                    seen.add(t.state)
+                    break
+        self.assertEqual(seen, {"surf", "wipeout"})
+        w = self.make()
+        for _ in range(up.PLAYER_WAVES_MAX):
+            w.make_wave(100, 100, 200, 100)
+        self.assertIsNone(w.make_wave(100, 100, 200, 100))        # 一度に起こせる数には上限
+        for _ in range(400):
+            w.step(0.1)
+        self.assertEqual(w.player_waves, [])                       # 砂浜で消える
+
 
 if __name__ == "__main__":
     unittest.main()

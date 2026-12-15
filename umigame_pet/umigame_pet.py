@@ -51,7 +51,7 @@ import string
 import sys
 import time
 
-VERSION = "7.8.2"
+VERSION = "7.9.0"
 
 # ---------------------------------------------------------------- 定数
 TICK_MS = 100                 # 画面更新の間隔(10fps)。最小化中は 1秒ごとに計算だけ
@@ -103,6 +103,7 @@ PLANT_SPREAD = 1 / 60.0        # 茂った水草がすぐ隣に広がる確率(1
 CORAL_WARM_DAYS = 1.5         # カメがクリーニングに来ないまま、これだけたつと白化が始まる(カメの日)
 ROCK_DRIFT = 0.15            # 岩場の移動(カメの1時間あたりの点。ぶつかって向きを変えるので、実際は海藻の約1/30〜1/50)
 CORAL_SHIFT = 0.007            # サンゴが育ったり崩れたりしたとき中心が動く割合(海藻の約1/10の速さ)
+PLAYER_WAVES_MAX = 4          # ドラッグで起こせる波の数(同時に)
 RAIN_GAP = 2.5 * 3600         # やさしい雨が降りだす間隔(実時間の平均。10分ほど降る)
 BOTTLE_GAP = 2.0 * 3600       # 手紙入りのびんが流れてくる間隔(実時間の平均)
 MILESTONE_DAYS = 30           # 群れの記念日(カメの30日 = 実時間で約20時間ごと)
@@ -1348,7 +1349,8 @@ class World:
             self.big_t = random.uniform(*BIG_WAVE_GAP)
             self.big_wave = Wave(self, big=True)
             self.event("wave", "A big wave is coming!")
-        waves = self.waves + ([self.big_wave] if self.big_wave else [])
+        pw = getattr(self, "player_waves", [])
+        waves = self.waves + ([self.big_wave] if self.big_wave else []) + pw
         alive = [t for t in self.turtles if t.alive]
         bw = self.big_wave
         if bw is not None:                   # 大波が来たら、遊び好きのカメは波をつかまえに行く
@@ -1362,7 +1364,10 @@ class World:
             wv.x += math.sin(self.time * 0.3 + wv.ph) * 2 * dt
             end = self.shore(wv.x + wv.len / 2) - 6 if not wv.big else self.land_top - 4
             if wv.y > end:
-                self._wave_end(wv)
+                if getattr(wv, "player", False):              # 手で起こした波: 砂浜で消える
+                    self._player_wave_end(wv)
+                else:
+                    self._wave_end(wv)
                 continue
             for t in alive:
                 if t.id in wv.hit or not (wv.x <= t.x <= wv.x + wv.len) or abs(t.y - wv.y) > 6:
@@ -1370,7 +1375,66 @@ class World:
                 if not self.in_water(t.x, t.y):
                     continue
                 wv.hit.add(t.id)
-                self._wave_hits(wv, t)
+                if getattr(wv, "player", False):
+                    self._player_wave_hits(wv, t)
+                else:
+                    self._wave_hits(wv, t)
+        if pw:
+            self.player_waves = [wv for wv in pw if not wv.done]
+
+    def make_wave(self, x0, y0, x1, y1):
+        """ドラッグで小波を起こす。なぞった線が波になって砂浜へ寄せていき、カメにぶつかる。"""
+        pw = getattr(self, "player_waves", [])
+        if len(pw) >= PLAYER_WAVES_MAX:
+            return None
+        y = min(y0, y1)
+        x = min(x0, x1)
+        if not self.in_water(x, y + 8):
+            return None
+        wv = Wave(self)
+        length = math.hypot(x1 - x0, y1 - y0)
+        wv.player = True
+        wv.x, wv.len = x - 10, max(60.0, abs(x1 - x0) + 20)
+        wv.y = wv.y0 = y
+        wv.amp = min(8.0, 3.0 + length / 60.0)                   # 長くなぞるほど大きな波
+        wv.sp = min(45.0, 18.0 + length / 12.0)
+        self.player_waves = pw + [wv]
+        self.sfx.append("whoosh")
+        return wv
+
+    def _player_wave_hits(self, wv, t):
+        """手で起こした波にぶつかったカメ: 波に乗る(サーフィン)か、波に巻かれてくるくる。"""
+        if t.state in ("lay", "nest", "flee_shark", "surf", "wipeout", "dead", "sleep", "mating", "depart"):
+            return
+        g = t.g
+        if random.random() < 0.35 + 0.6 * g.get("surf", 0.5) and t.energy > 0.2:
+            t.state, t.surf = "surf", wv                         # 波に乗って砂浜の方へ
+            t.wipe_at = None if random.random() < 0.4 else random.uniform(t.y + 10, max(t.y + 12, self.shore(t.x) - 14))
+            wv.riders.add(t.id)
+            t.stats["surf"] += 1
+            t.joy = min(1.0, t.joy + 0.2)
+            t.say("star", 1.5)
+            self.sfx.append("whoosh")
+            if t.name or self.log_ok("pwave_surf", 90):
+                self.event("surf", "%s caught your wave and is surfing!" % self.tag(t))
+        else:
+            t.state, t.state_t, t.surf = "wipeout", 1.4, None      # 波に巻かれて、くるくる
+            t.stats["wipe"] += 1
+            t.say(random.choice(("surprise", "dots", "sweat")) if g.get("cheer", 0.5) < 0.6 else "lunlun", 1.2)
+            self.fx.append(("splash", t.x, t.y))
+            self.sfx.append("splash")
+            if t.name or self.log_ok("pwave_roll", 90):
+                self.event("surf", "%s got rolled over by your wave!" % self.tag(t))
+
+    def _player_wave_end(self, wv):
+        wv.done = True
+        for tid in list(wv.riders):
+            t = self.by_id.get(tid)
+            if t and t.state == "surf":
+                t.state, t.state_t, t.surf = "dance", 1.2, None
+                t.joy = min(1.0, t.joy + 0.3)
+                t.say("star", 1.5)
+        self.fx.append(("ripple", wv.x + wv.len / 2, wv.y))
 
     @staticmethod
     def playful(t):
@@ -5143,6 +5207,8 @@ class App:
         self.prev_cursor = None
         self.mouse = None
         self.prev_stir = None
+        self.drag_line = None
+        self.pwave_items = {}
         self.click_job = None
         self.long_job = None
         self.press = None
@@ -5154,6 +5220,7 @@ class App:
         c.bind("<Leave>", self.on_leave)
         c.bind("<Button-1>", self.on_click)
         c.bind("<ButtonRelease-1>", self.on_release)
+        c.bind("<B1-Motion>", self.on_drag)
         c.bind("<Double-Button-1>", self.on_double)
         c.bind("<Shift-Button-1>", self.on_shift_click)
         c.bind("<Button-3>", self.on_shift_click)             # 右クリック: 海藻を植える
@@ -5428,6 +5495,19 @@ class App:
                 f = (wv.y - wv.y0) / max(1.0, end - wv.y0)
                 fade = math.sin(math.pi * min(1.0, max(0.0, f))) ** 0.7
                 c.itemconfigure(it, fill=mix(water_color(w, wv.y, k), tint_rgb((255, 255, 255), k), 0.75 * fade))
+        pw = getattr(w, "player_waves", [])                   # 手で起こした波
+        keep = set()
+        for wv in pw:
+            it = self.pwave_items.get(id(wv))
+            if it is None:
+                it = self.pwave_items[id(wv)] = c.create_line(0, 0, 1, 1, fill=tint_hex("#ffffff", k), width=3,
+                                                               smooth=True, capstyle="round", tags="wave")
+                self.order_dirty = True
+            c.coords(it, *pts(wv))
+            keep.add(id(wv))
+        for key in list(self.pwave_items):
+            if key not in keep:
+                c.delete(self.pwave_items.pop(key))
         bw = w.big_wave
         if bw:
             c.coords(self.big_items[0], *pts(bw))
@@ -5621,11 +5701,34 @@ class App:
             self.root.after_cancel(self.long_job)
         self.long_job = self.root.after(700, lambda: self.on_long(t)) if t else None
 
+    def on_drag(self, e):
+        """水の上でドラッグ: なぞった線が小波になる(離したときに波が起きる)。"""
+        self.on_motion(e)
+        if self.press is None or self.press[0] is not None:
+            return
+        t, x, y = self.press
+        if math.hypot(e.x - x, e.y - y) < 20:
+            return
+        c = self.canvas
+        if self.drag_line is None:
+            self.drag_line = c.create_line(x, y, e.x, e.y, fill="#ffffff", width=2, dash=(4, 3), tags="fx")
+            self.order_dirty = True
+        c.coords(self.drag_line, x, y, e.x, e.y)
+
     def on_release(self, e):
         if self.press is None:
             return
         t, x, y = self.press
         self.press = None
+        if self.drag_line is not None:                         # ドラッグだった: 波を起こす(クリックにはしない)
+            self.canvas.delete(self.drag_line)
+            self.drag_line = None
+            if self.long_job:
+                self.root.after_cancel(self.long_job)
+                self.long_job = None
+            if self.world.make_wave(x, y, e.x, e.y) is None:
+                self.banner, self.banner_t = "Drag across the water to make a wave", 1.5
+            return
         if self.long_job:                         # 長押しになる前に離した = ふつうのクリック
             self.root.after_cancel(self.long_job)
             self.long_job = None
@@ -5841,7 +5944,8 @@ class App:
                  "Click other creatures . they react in their own way",
                  "Click the water ....... drop a jellyfish",
                  "Right-click the water . plant seaweed",
-                 "Circle over a coral ... stir the water and cool it down", "",
+                 "Circle over a coral ... stir the water and cool it down",
+                 "Drag across the water . make a wave (turtles surf or roll!)", "",
                  "Keys:  M menu   I info   E event log   H hide everything",
                  "       F11 full screen   T on top   W/F sounds   L/R labels/lines")
         txt = c.create_text(0, 0, anchor="nw", fill="#073b42", font=("Courier", 9), text="\n".join(lines[1:]), tags="memo")
